@@ -1,4 +1,5 @@
 mod commands;
+pub(crate) mod dj_view;
 #[cfg(not(target_arch = "wasm32"))]
 mod dj;
 use crate::bridge::{Bridge, command};
@@ -13,7 +14,7 @@ use gpui_kit::{
     component::{
         Sizable,
         button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
+        input::InputEvent,
         menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
@@ -30,6 +31,9 @@ enum Choice {
     Demo(String),
     Lane(String),
     Gain(f32),
+    TempoBpm(f64),
+    TempoTop(u32),
+    TempoBottom(u32),
 }
 #[derive(Clone, Copy)]
 enum CameraControl {
@@ -69,11 +73,14 @@ pub(crate) struct MusicApp {
     dj: dj::Workspace,
     #[cfg(not(target_arch = "wasm32"))]
     dj_open: bool,
-    #[cfg(not(target_arch = "wasm32"))]
     dj_slider: Entity<gpui_kit::component::slider::SliderState>,
+    dj_master_slider: Entity<gpui_kit::component::slider::SliderState>,
     source_scroll: ScrollHandle,
     drag: Option<Point<Pixels>>,
-    tempo: Entity<InputState>,
+    tempo_slider: Entity<gpui_kit::component::slider::SliderState>,
+    tempo_value: TempoSettings,
+    tempo_source: String,
+    tempo_cps: f64,
     _subscriptions: Vec<Subscription>,
     _poll: Task<()>,
 }
@@ -552,6 +559,14 @@ impl MusicApp {
             cx.notify();
         }
     }
+    fn apply_tempo(&mut self, cx: &mut Context<Self>) {
+        let Some(snapshot)=self.snapshot() else {return};
+        let tempo=self.tempo_value.clone();
+        match crate::score_tempo::rewrite(&snapshot.source,&tempo) {
+            Ok(source) => { self.send(|c| {c.tempo=Some(tempo.clone());c.source_update=Some(source.clone());},cx); }
+            Err(error) => {self.bridge.shared.lock().unwrap().feedback=error;cx.notify();}
+        }
+    }
     fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
         match choice {
             Choice::Timeline(timeline) => {
@@ -561,6 +576,9 @@ impl MusicApp {
             }
             Choice::Mode(mode) => self.settings.lock().unwrap().mode = mode,
             Choice::Gain(gain) => self.settings.lock().unwrap().gain = gain,
+            Choice::TempoBpm(bpm) => { self.tempo_value.bpm=bpm;self.apply_tempo(cx); }
+            Choice::TempoTop(top) => { self.tempo_value.top=top;self.apply_tempo(cx); }
+            Choice::TempoBottom(bottom) => { self.tempo_value.bottom=bottom;self.apply_tempo(cx); }
             Choice::Session(session) => {
                 if !self
                     .bridge
@@ -649,25 +667,13 @@ impl MusicApp {
             commands::OpenCommands,
             Some("Rustel"),
         )]);
-        let tempo = cx.new(|cx| InputState::new(window, cx).placeholder("BPM, beats, denominator"));
-        let subscription = cx.subscribe_in(&tempo, window, |app, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                let text = app.tempo.read(cx).value().to_string();
-                let values: Vec<_> = text.split(',').map(str::trim).collect();
-                let tempo = (|| {
-                    Some(TempoSettings {
-                        bpm: values.first()?.parse().ok()?,
-                        top: values.get(1)?.parse().ok()?,
-                        bottom: values.get(2)?.parse().ok()?,
-                    })
-                })();
-                if let Some(tempo) = tempo.filter(|t| t.validate().is_ok()) {
-                    app.send(|c| c.tempo = Some(tempo.clone()), cx);
-                } else {
-                    app.bridge.shared.lock().unwrap().feedback =
-                        "Enter BPM, numerator, denominator (for example 120, 4, 4)".into();
-                    cx.notify();
-                }
+        let tempo_slider = cx.new(|_| gpui_kit::component::slider::SliderState::new().min(20.).max(300.).step(1.).default_value(120.));
+        let subscription = cx.subscribe(&tempo_slider, |app, _, event: &gpui_kit::component::slider::SliderEvent, cx| {
+            use gpui_kit::component::slider::{SliderEvent,SliderValue};
+            match event {
+                SliderEvent::Change(SliderValue::Single(value)) => {app.tempo_value.bpm=*value as f64;cx.notify();}
+                SliderEvent::Release(SliderValue::Single(value)) => {app.tempo_value.bpm=*value as f64;app.apply_tempo(cx);}
+                _ => {}
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
@@ -686,13 +692,17 @@ impl MusicApp {
                     app.run_editor(cx);
                 }
             });
-        #[cfg(not(target_arch = "wasm32"))]
+        let dj_master_slider=cx.new(|_|gpui_kit::component::slider::SliderState::new().min(-60.).max(64.).step(0.5).default_value(0.));
+        let dj_master_subscription=cx.subscribe_in(&dj_master_slider,window,|app,_,event:&gpui_kit::component::slider::SliderEvent,window,cx|{
+            if let gpui_kit::component::slider::SliderEvent::Change(gpui_kit::component::slider::SliderValue::Single(db))=event {app.dj_action(dj_view::Action::Master{db:*db},window,cx);}
+        });
         let dj_slider = cx.new(|_| gpui_kit::component::slider::SliderState::new().min(0.).max(100.).step(0.1).default_value(0.));
-        #[cfg(not(target_arch = "wasm32"))]
         let dj_subscription = cx.subscribe(&dj_slider, |app, _, event: &gpui_kit::component::slider::SliderEvent, cx| {
             use gpui_kit::component::slider::{SliderEvent,SliderValue};
             if let SliderEvent::Change(SliderValue::Single(value))=event {
-                app.dj_cue_next(cx);app.dj.x=(*value/100.).clamp(0.,1.);app.dj.auto=false;cx.notify();
+                #[cfg(not(target_arch="wasm32"))] {app.dj_cue_next(cx);app.dj.x=(*value/100.).clamp(0.,1.);app.dj.auto=false;}
+                #[cfg(target_arch="wasm32")] crate::web::dj_action(&dj_view::Action::Mix{value:(*value/100.).clamp(0.,1.)});
+                cx.notify();
             }
         });
         let poll = cx.spawn(async |app, cx| {
@@ -774,16 +784,19 @@ impl MusicApp {
             dj: dj::Workspace::default(),
             #[cfg(not(target_arch = "wasm32"))]
             dj_open: false,
-            #[cfg(not(target_arch = "wasm32"))]
             dj_slider,
+            dj_master_slider,
             source_scroll: ScrollHandle::new(),
             drag: None,
-            tempo,
+            tempo_slider,
+            tempo_value: TempoSettings {bpm:120.,top:4,bottom:4},
+            tempo_source: String::new(),
+            tempo_cps: 0.,
             _subscriptions: {
                 #[allow(unused_mut)]
                 let mut subscriptions = vec![subscription];
-                #[cfg(not(target_arch = "wasm32"))]
                 subscriptions.push(dj_subscription);
+                subscriptions.push(dj_master_subscription);
                 #[cfg(not(target_arch = "wasm32"))]
                 subscriptions.push(editor_subscription);
                 subscriptions
@@ -810,8 +823,19 @@ impl Render for MusicApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if self.dj_open { return self.render_dj(window,cx); }
+        #[cfg(target_arch="wasm32")]
+        if self.dj_view_state(cx).open {return self.render_dj(window,cx);}
         let narrow = f32::from(window.viewport_size().width) < 760.;
         let frame = Frame::read(&self.bridge.shared, &self.settings);
+        if let Some(snapshot)=frame.snapshot.as_ref().map(|s|&s.value)
+            && (snapshot.source != self.tempo_source || (snapshot.cps-self.tempo_cps).abs()>1e-9) {
+            self.tempo_value=snapshot.tempo.clone().unwrap_or_else(||crate::score_tempo::read(&snapshot.source,snapshot.cps));
+            self.tempo_source=snapshot.source.clone();
+            self.tempo_cps=snapshot.cps;
+            let bpm=self.tempo_value.bpm as f32;
+            self.tempo_slider.update(cx,|slider,cx|slider.set_value(bpm,window,cx));
+        }
+
         #[cfg(not(target_arch = "wasm32"))]
         if self.studio_open {
             let studio = self.studio.as_ref().unwrap().clone();
@@ -832,9 +856,8 @@ impl Render for MusicApp {
                         .gap_2()
                         .p_2()
                         .when(self.dj.active, |row| row
-                            .child(div().child(format!("Scene set · {} · {}",if self.dj.auto{"Auto crossfade"}else{"Manual"},crate::dj::clock(self.dj.cycle*240./crate::dj::BPM))))
-                            .child(Button::new("studio-dj").label("Queue / mix").on_click(cx.listener(|app,_,_,cx|{app.studio_open=false;app.dj_open=true;cx.notify();}))))
-                        .child(Button::new("studio-back").label("Back to stage").on_click(
+                            .child(div().child(format!("Scene set · {} · {}",if self.dj.auto{"Auto crossfade"}else{"Manual"},crate::dj::clock(self.dj.cycle*240./crate::dj::BPM)))))
+                        .child(Button::new("studio-back").label("Stage").on_click(
                             cx.listener(|app, _, window, cx| {
                                 app.studio_open = false;
                                 app.settings.lock().unwrap().foxy_slot = None;
@@ -1228,7 +1251,11 @@ impl Render for MusicApp {
                     |t| if t.paused { if is_dj_scene {"STOPPED"}else{"PAUSED"} } else { "PLAYING" }
                 )
             ))
-            .child(div().w(px(250.)).child(Input::new(&self.tempo)))
+            .child(div().w(px(if narrow {140.}else{220.})).child(gpui_kit::component::slider::Slider::new(&self.tempo_slider).disabled(is_dj_scene)))
+            .child(self.menu("tempo-bpm", format!("{:.0} BPM",self.tempo_value.bpm), (20..=300).step_by(5).filter(|_|!is_dj_scene).map(|b|(b.to_string(),Choice::TempoBpm(b as f64))).collect(),cx))
+            .child(self.menu("tempo-beats", format!("{}",self.tempo_value.top), (1..=64).filter(|_|!is_dj_scene).map(|b|(b.to_string(),Choice::TempoTop(b))).collect(),cx))
+            .child("/")
+            .child(self.menu("tempo-unit", format!("{}",self.tempo_value.bottom), [1,2,4,8,16,32,64].into_iter().filter(|_|!is_dj_scene).map(|b|(b.to_string(),Choice::TempoBottom(b))).collect(),cx))
             .child(
                 s.as_ref()
                     .and_then(|s| s.tempo.as_ref())
@@ -1293,4 +1320,10 @@ impl Render for MusicApp {
             })
             .into_any_element()
     }
+}
+
+#[cfg(target_arch="wasm32")]
+impl MusicApp {
+ fn dj_view_state(&self,_:&App)->dj_view::ViewState {self.bridge.shared.lock().unwrap().dj_view.clone().unwrap_or_default()}
+ fn dj_action(&mut self,action:dj_view::Action,_:&mut Window,_:&mut Context<Self>){crate::web::dj_action(&action);}
 }

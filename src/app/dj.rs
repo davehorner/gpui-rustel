@@ -1,7 +1,6 @@
 //! Native DJ workspace; the audio process owns both deck buses.
 use super::*;
 use crate::dj::{self as planner, Entry, Plan, clock};
-use gpui_kit::component::slider::Slider;
 use std::sync::mpsc;
 use web_time::Instant;
 
@@ -125,11 +124,24 @@ impl MusicApp {
                 state
                     .sessions
                     .keys()
-                    .find(|s| s.starts_with("dj-clock-"))
+                    .filter(|s| s.starts_with("dj-deck-"))
+                    .max_by_key(|id|state.sessions.get(*id).map(|s|s.at))
                     .cloned()
             });
         drop(state);
         let mut frame=Frame::read_session(&self.bridge.shared,&self.settings,session.as_deref());
+        // Master scope/meters follow the actual mixed output, even while editing
+        // a cued or retired scene. Keep any selected deck's per-pattern taps.
+        if let Some(snapshot)=&frame.snapshot {
+            let state=self.bridge.shared.lock().unwrap();
+            if let Some(audio)=state.audio.values().find(|a|a.value.session.starts_with("dj-clock-") && a.at.elapsed().as_secs_f64()<1.) {
+                let mut mixed=audio.clone();
+                let value=std::sync::Arc::make_mut(&mut mixed.value);
+                value.session=snapshot.value.session.clone();value.generation=snapshot.value.generation;
+                value.visuals=frame.audio.as_ref().map_or_else(Vec::new,|a|a.value.visuals.clone());
+                frame.audio=Some(mixed);
+            }
+        }
         // Scene selection controls the document and local note clock, not the
         // set's transport. A retired/cued deck must not report global Stop.
         if let Some(received)=&mut frame.snapshot && received.value.session.starts_with("dj-") {
@@ -939,277 +951,63 @@ impl MusicApp {
             )
         }
     }
-    pub(super) fn render_dj(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        self.viewport.update(cx, |v, cx| v.set_visible(false, cx));
-        self.dj_slider.update(cx, |slider, cx| {
-            slider.set_value(self.dj.x * 100., window, cx)
-        });
-        let plan = self.dj.plan.clone().or_else(|| {
-            Plan::with_tracks(
-                self.dj.queue.clone(),
-                self.dj.fade,
-                self.dj.catalogue.clone(),
-            )
-            .ok()
-        });
-        let locked = self.dj.active || self.dj.install.is_some();
-        let editing_busy =
-            self.dj.install.is_some() || self.dj.refresh.is_some() || self.dj.cue.is_some();
-        let protected = if self.dj.active {
-            plan.as_ref().map_or(0, |p| p.protected_len(self.dj.cycle))
-        } else {
-            0
+
+    pub(super) fn dj_view_state(&self,cx:&App)->super::dj_view::ViewState {
+        use super::dj_view::{ViewState,Catalogue,Row,Deck};
+        let plan=self.dj.plan.clone().or_else(||Plan::with_tracks(self.dj.queue.clone(),self.dj.fade,self.dj.catalogue.clone()).ok());
+        let cycle=self.dj.cycle;let current=plan.as_ref().map_or(0,|p|p.current(cycle));
+        let gains=plan.as_ref().map_or([1.,0.],|p|p.gains(cycle,self.dj.x));
+        let decks:Vec<Deck>=(0..2).map(|deck| {
+            let index=if current%2==deck{Some(current)}else if current+1<self.dj.queue.len(){Some(current+1)}else{None};
+            if let (Some(i),Some(p))=(index,&plan) {
+                let entry=&p.queue[i];let start=p.starts[i];
+                Deck{title:p.tracks[entry.track].title.clone(),status:if !self.dj.active{"Ready"}else if cycle<start{"Cued"}else if i==current{"Playing"}else{"Mixing in"}.into(),elapsed:p.seconds((cycle-start).clamp(0.,entry.bars as f64)),length:p.seconds(entry.bars as f64),gain:gains[deck]}
+            }else{Deck{title:"End of queue".into(),status:"Empty".into(),..Default::default()}}
+        }).collect();
+        let snapshot=self.snapshot();let playing=if self.dj_clock().is_some(){self.dj.active}else{snapshot.as_ref().is_some_and(|s|s.transport.as_ref().is_some_and(|t|!t.paused))};
+        let playing_title=if self.dj.active {let titles:Vec<_>=decks.iter().filter(|d|d.gain>0.01&&d.status!="Cued").map(|d|d.title.clone()).collect();titles.join(" + ")}else{snapshot.as_ref().map_or(String::new(),|s|s.demo.clone())};
+        let master_db=self.studio.as_ref().map_or(0.,|studio|studio.read(cx).master_db());
+        let (scope,peak,audio_live)={
+            let state=self.bridge.shared.lock().unwrap();
+            let has_dj=state.sessions.keys().any(|id|id.starts_with("dj-clock-"));
+            let audio=state.audio.values().find(|a| if has_dj {a.value.session.starts_with("dj-clock-")}else{snapshot.as_ref().is_some_and(|s|s.session==a.value.session)}).filter(|a|a.at.elapsed().as_secs_f64()<1.);
+            if let Some(a)=audio {
+                let peak=a.value.scope.iter().map(|v|v.abs()).fold(0f32,f32::max).max(if has_dj{state.sessions.values().find(|s|s.value.session.starts_with("dj-clock-")).and_then(|s|s.value.output_peak).unwrap_or(0.)}else{0.});
+                (a.value.scope.clone(),peak,playing)
+            }else{(Vec::new(),0.,false)}
         };
-        let cycle = self.dj.cycle;
-        let current = plan.as_ref().map_or(0, |p| p.current(cycle));
-        let gains = plan
-            .as_ref()
-            .map_or([1., 0.], |p| p.gains(cycle, self.dj.x));
-        let mut decks = div().flex().gap_4().w_full();
-        for deck in 0..2 {
-            let index = if current % 2 == deck {
-                Some(current)
-            } else if current + 1 < self.dj.queue.len() {
-                Some(current + 1)
-            } else {
-                None
-            };
-            let (name, elapsed, length, state) = if let (Some(i), Some(p)) = (index, plan.as_ref())
-            {
-                let start = p.starts[i];
-                let elapsed = (cycle - start).clamp(0., p.queue[i].bars as f64);
-                (
-                    p.tracks[p.queue[i].track].title.clone(),
-                    p.seconds(elapsed),
-                    p.seconds(p.queue[i].bars as f64),
-                    if !self.dj.active {
-                        "Ready"
-                    } else if cycle < start {
-                        "Cued · starts at transition"
-                    } else if i == current {
-                        "Playing"
-                    } else {
-                        "Mixing in"
-                    },
-                )
-            } else {
-                ("End of queue".into(), 0., 0., "Empty")
-            };
-            let tint = if deck == 0 { 0x38bdf8 } else { 0xf59e0b };
-            decks = decks.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .p_4()
-                    .rounded_lg()
-                    .bg(rgb(0x162434))
-                    .border_1()
-                    .border_color(rgb(tint))
-                    .child(div().text_xl().child(format!(
-                        "DECK {} · {state}",
-                        if deck == 0 { "A" } else { "B" }
-                    )))
-                    .child(div().mt_2().text_lg().child(name))
-                    .child(
-                        Button::new(("dj-edit-deck", deck))
-                            .label("Edit score in Studio")
-                            .disabled(!self.dj.active)
-                            .on_click(cx.listener(move |app, _, window, cx| {
-                                app.dj_open_deck(deck, window, cx)
-                            })),
-                    )
-                    .child(div().mt_2().child(format!(
-                        "{} / {} · remaining {}",
-                        clock(elapsed),
-                        clock(length),
-                        clock(length - elapsed)
-                    )))
-                    .child(
-                        div().mt_2().h(px(8.)).w_full().bg(rgb(0x08111c)).child(
-                            div()
-                                .h_full()
-                                .w(relative(if length > 0. {
-                                    (elapsed / length) as f32
-                                } else {
-                                    0.
-                                }))
-                                .bg(rgb(tint)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .child(format!("Output gain {:.0}%", gains[deck] * 100.)),
-                    ),
-            );
-        }
-        let countdown = if let Some(p) = &plan {
-            let end = p.starts[current] + p.queue[current].bars as f64;
-            if current + 1 < p.queue.len() {
-                let start = end - p.fade as f64;
-                if cycle < start {
-                    format!(
-                        "Transition in {} · next: {}",
-                        clock(p.seconds(start - cycle)),
-                        p.tracks[p.queue[current + 1].track].title.clone()
-                    )
-                } else {
-                    format!("Crossfading · handoff in {}", clock(p.seconds(end - cycle)))
+        ViewState{scope,peak,audio_live,playing,playing_title,master_db,open:self.dj_open,active:self.dj.active,busy:self.dj.install.is_some()||self.dj.refresh.is_some()||self.dj.cue.is_some(),auto:self.dj.auto,x:self.dj.x,cps:planner::BPM/240.,cycle,total:plan.as_ref().map_or(0.,|p|p.total),fade:self.dj.fade,protected:if self.dj.active{plan.as_ref().map_or(0,|p|p.protected_len(cycle))}else{0},current,
+            catalogue:self.dj.catalogue.iter().enumerate().map(|(track,t)|Catalogue{track,title:t.title.clone(),bars:t.bars}).collect(),
+            queue:self.dj.queue.iter().enumerate().map(|(i,e)|Row{track:e.track,title:self.dj.catalogue[e.track].title.clone(),bars:e.bars,start:plan.as_ref().map_or(0.,|p|p.starts[i])}).collect(),decks,status:self.dj.status.clone()}
+    }
+    pub(super) fn dj_action(&mut self,action:super::dj_view::Action,window:&mut Window,cx:&mut Context<Self>) {
+        use super::dj_view::Action;
+        match action {
+            Action::Stage=>self.dj_open=false,
+            Action::Studio=>{self.dj_open=false;self.open_studio(window,cx);}
+            Action::Start=>self.dj_start(cx),Action::Stop=>{if self.dj_clock().is_some(){self.dj_stop(cx)}else{self.send(|c|c.transport=Some(TransportCommand::Stop),cx);}}
+            Action::PlaySong{index,immediate}=>{
+                if let Some(entry)=self.dj.queue.get(index).cloned(){
+                    if immediate||!self.dj.active {self.dj_stop(cx);self.dj.queue=self.dj.queue[index..].to_vec();self.dj.plan=None;self.dj_start(cx);}
+                    else {let track=&self.dj.catalogue[entry.track];let launch=crate::desktop_studio::SceneLaunch::from_score(track.title.clone(),track.source.to_string());self.dj.auto=true;if let Err(e)=self.dj_execute_scene(&launch,cx){self.dj.status=e;}}
                 }
-            } else {
-                format!(
-                    "Final song · queue ends in {}",
-                    clock(p.seconds(p.total - cycle))
-                )
             }
-        } else {
-            "Add a song to the queue".into()
-        };
-        let mut queue = div().id("dj-queue").flex_1().min_h_0().overflow_y_scroll();
-        for (i, e) in self.dj.queue.iter().enumerate() {
-            let label = format!(
-                "{} · {} · {} bars / {}",
-                i + 1,
-                self.dj.catalogue[e.track].title,
-                e.bars,
-                clock(e.bars as f64 * 240. / planner::BPM)
-            );
-            let label = if self.dj.active {
-                format!(
-                    "{label} · {}",
-                    if i < current {
-                        "played"
-                    } else if i == current {
-                        "on air"
-                    } else if i < protected {
-                        "committed"
-                    } else {
-                        "upcoming"
-                    }
-                )
-            } else {
-                label
-            };
-            queue = queue.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .py_1()
-                    .px_2()
-                    .bg(rgb(if i == current && self.dj.active {
-                        0x18384b
-                    } else {
-                        0x101b28
-                    }))
-                    .child(
-                        div().flex_1().min_w_0().child(label).child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x9eafc2))
-                                .child(self.dj.catalogue[e.track].length_source.clone()),
-                        ),
-                    )
-                    .child(
-                        Button::new(("dj-up", i))
-                            .label("↑")
-                            .disabled(editing_busy || i <= protected)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.dj_edit(|q| q.swap(i, i - 1), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("dj-down", i))
-                            .label("↓")
-                            .disabled(editing_busy || i < protected || i + 1 == self.dj.queue.len())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.dj_edit(|q| q.swap(i, i + 1), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("dj-short", i))
-                            .label("−16 bars")
-                            .disabled(editing_busy || i < protected || e.bars <= 32)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.dj_edit(|q| q[i].bars -= 16, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("dj-long", i))
-                            .label("+16 bars")
-                            .disabled(editing_busy || i < protected || e.bars >= 4096)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.dj_edit(|q| q[i].bars = (q[i].bars + 16).min(4096), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(("dj-remove", i))
-                            .label("Remove")
-                            .disabled(editing_busy || i < protected)
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.dj_edit(
-                                    |q| {
-                                        q.remove(i);
-                                    },
-                                    cx,
-                                );
-                            })),
-                    ),
-            );
+            Action::Master{db}=>{
+                if self.studio.is_none(){let source=self.snapshot().map_or(String::new(),|s|s.source.clone());match crate::desktop_studio::DesktopStudio::new(&source,cx){Ok(studio)=>self.studio=Some(cx.new(|_|studio)),Err(e)=>self.dj.status=e}}
+                if let Some(studio)=self.studio.clone(){studio.update(cx,|studio,cx|studio.set_master_db(db,cx));}
+            }
+            Action::Next=>{self.dj.auto=true;self.dj_cue_next(cx);}
+            Action::Auto=>self.dj.auto=true,
+            Action::Mix{value}=>{self.dj_cue_next(cx);self.dj.x=value.clamp(0.,1.);self.dj.auto=false;}
+            Action::Fade{bars}=>{if let Err(e)=self.dj_update_queue(self.dj.queue.clone(),bars,cx){self.dj.status=e;}}
+            Action::Add{track}=>{if let Some(t)=self.dj.catalogue.get(track){let bars=t.bars;self.dj_edit(|q|q.push(Entry{track,bars}),cx);}}
+            Action::Edit{track}=>match self.dj_select_scene(track,cx){Ok(())=>{self.dj_open=false;self.open_studio(window,cx);},Err(e)=>self.dj.status=e},
+            Action::EditDeck{deck}=>self.dj_open_deck(deck,window,cx),
+            Action::OpenScores=>self.dj_open_scores(cx),Action::AddDraft=>self.dj_add_draft(cx),
+            Action::Remove{index}=>{if index<self.dj.queue.len(){self.dj_edit(|q|{q.remove(index);},cx);}}
+            Action::Move{index,delta}=>{let next=index as i64+delta as i64;if index<self.dj.queue.len()&&next>=0&&(next as usize)<self.dj.queue.len(){self.dj_edit(|q|q.swap(index,next as usize),cx);}}
+            Action::Length{index,delta}=>{if index<self.dj.queue.len(){self.dj_edit(|q|q[index].bars=(q[index].bars as i64+delta as i64).clamp(1,4096) as u32,cx);}}
         }
-        let weak = cx.entity().downgrade();
-        let mut catalogue = self
-            .dj
-            .catalogue
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (i, t.title.clone(), t.bars))
-            .collect::<Vec<_>>();
-        catalogue.sort_by_cached_key(|(_, title, _)| title.to_lowercase());
-        let add = Button::new("dj-add")
-            .label("Add song")
-            .disabled(editing_busy || self.dj.queue.len() >= 32)
-            .dropdown_menu(move |mut menu, _, _| {
-                menu = menu.scrollable(true);
-                for (i, title, bars) in &catalogue {
-                    let i = *i;
-                    let bars = *bars;
-                    let app = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("{} · {} bars", title, bars)).on_click(
-                            move |_, _, cx| {
-                                let _ = app.update(cx, |app, cx| {
-                                    if app.dj.queue.len() < 32 {
-                                        app.dj_edit(|q| q.push(Entry { track: i, bars }), cx);
-                                    }
-                                });
-                            },
-                        ),
-                    );
-                }
-                menu
-            });
-        div().size_full().flex().flex_col().gap_3().p_4().bg(rgb(0x0a1420)).text_color(rgb(0xe2edf8))
-            .child(div().flex().gap_2().items_center()
-                .child(Button::new("dj-back").label("Stage").on_click(cx.listener(|app,_,_,cx|{app.dj_open=false;cx.notify();})))
-                .child(Button::new("dj-studio").label("Studio").on_click(cx.listener(|app,_,window,cx|{app.dj_open=false;app.open_studio(window,cx);})))
-                .child(div().text_xl().child("DJ · A/B decks")))
-            .child(decks)
-            .child(div().p_3().bg(rgb(0x142537)).rounded_lg().child(countdown)
-                .child(div().mt_2().flex().gap_3().items_center().child("A").child(div().flex_1().child(Slider::new(&self.dj_slider).disabled(editing_busy))).child("B"))
-                .child(div().mt_2().flex().gap_2()
-                    .child(Button::new("dj-auto").label(if self.dj.auto{"Auto crossfade: ON"}else{"Manual · resume Auto"}).on_click(cx.listener(|app,_,_,cx|{app.dj.auto=!app.dj.auto;cx.notify();})))
-                    .child(Button::new("dj-mix-now").label("Mix next now").disabled(!self.dj.active||editing_busy||current+1>=self.dj.queue.len()).on_click(cx.listener(|app,_,_,cx|{app.dj.auto=true;app.dj_cue_next(cx);})))
-                    .child(div().child("Moving the fader selects Manual and cues the next intro. Auto resumes the timed mix."))))
-            .child(div().flex().flex_wrap().gap_2().items_center()
-                .child(Button::new("dj-start").label("Start DJ set").primary().disabled(locked||self.dj.queue.is_empty()).on_click(cx.listener(|app,_,_,cx|app.dj_start(cx))))
-                .child(Button::new("dj-stop").label("Stop / edit queue").disabled(!self.dj.active).on_click(cx.listener(|app,_,_,cx|app.dj_stop(cx))))
-                .child(add)
-                .child(Button::new("dj-add-files").label("Add score files…").disabled(editing_busy).on_click(cx.listener(|app,_,_,cx|app.dj_open_scores(cx))))
-                .child(Button::new("dj-add-draft").label("Add Studio draft").disabled(editing_busy).on_click(cx.listener(|app,_,_,cx|app.dj_add_draft(cx))))
-                .child(Button::new("dj-overlap").label(format!("Overlap: {} bars / {}",self.dj.fade,clock(self.dj.fade as f64*240./planner::BPM))).disabled(locked).on_click(cx.listener(|app,_,_,cx|{app.dj.fade=match app.dj.fade{4=>8,8=>16,_=>4};app.dj.plan=None;app.dj.revision+=1;cx.notify();})))
-                .child(format!("128 BPM · {}",plan.as_ref().map_or("empty".into(),|p|format!("{} total",clock(p.seconds(p.total)))))))
-            .child(div().text_sm().child(if locked{"Edit upcoming songs live · played/on-air and songs starting within 15 seconds are protected."}else{"Queue edits apply when you Start. Song lengths are explicit; looping scores have no inferred endpoint."}))
-            .child(queue).child(div().text_sm().child(self.dj.status.clone())).into_any_element()
+        cx.notify();
     }
 }

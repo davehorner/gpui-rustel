@@ -1,6 +1,6 @@
 // Real upstream Ratatui Studio, rendered locally from its WASM cell buffer.
 export async function startStudio(audioVersion,studioVersion,options={}){
-  const {demoCatalog,demoSource,demoWorkspace,resolveDemo,DEFAULT_DEMO}=await import(`./demo-catalog.js?v=${studioVersion}`);
+  const {demoCatalog,demoSource,demoWorkspace,selectDemo,resolveDemo,DEFAULT_DEMO}=await import(`./demo-catalog.js?v=${studioVersion}`);
   document.title='Rustel Studio';
   const boot=document.querySelector('#boot');
   const fail=error=>{boot.hidden=false;boot.textContent=`Rustel Studio: ${error?.stack||error}`;};
@@ -24,7 +24,6 @@ export async function startStudio(audioVersion,studioVersion,options={}){
       sessionStorage.removeItem('rustel-studio-jump-v1');
     }
     }
-    revealJump();
     const style=document.createElement('style');style.textContent=`#studio[hidden]{display:none}#studio{position:fixed;inset:0;display:flex;flex-direction:column;background:#101216}#studio header{display:flex;gap:8px;align-items:center;padding:7px;background:#18202d;font:13px system-ui;flex-wrap:wrap}#studio select{max-width:220px;color:#e8efff;background:#29384c;border:1px solid #52647d;border-radius:5px;padding:7px}#studio button{color:#e8efff;background:#29384c;border:1px solid #52647d;border-radius:5px;padding:7px 12px}#studio #play{background:#1465db;border-color:#4389ef}#studio canvas{flex:1;min-height:0;width:100%;touch-action:none}#studio-status{margin-left:auto;color:#b3c5dd}#studio-input{position:absolute;left:0;bottom:0;width:1px;height:1px;opacity:.01;border:0;padding:0;font-size:16px}`;document.head.append(style);
     const root=document.createElement('main');root.id='studio';root.innerHTML='<header><strong>Rustel Studio</strong><select id="studio-demo" aria-label="Demo score" disabled><option>Loading demos…</option></select><button id="load-demo" disabled>Load demo</button><button id="play">Play</button><button id="stop">Stop</button><button id="keyboard">Keyboard</button><button id="paste">Paste</button><button id="open">Open</button><button id="save">Download</button><button id="fullscreen">Fullscreen</button><button id="zen" aria-pressed="false">Zen</button><button id="reset">Reset Studio</button><span id="studio-status">Preparing audio…</span></header><canvas aria-label="Rustel Studio editor" tabindex="0"></canvas><textarea id="studio-input" aria-label="Studio text input" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea><input type="file" id="studio-file" accept=".strudel,.js,.txt" hidden>';
     document.body.append(root);const canvas=root.querySelector('canvas'),ctx=canvas.getContext('2d'),input=root.querySelector('textarea'),status=root.querySelector('#studio-status');
@@ -41,7 +40,7 @@ export async function startStudio(audioVersion,studioVersion,options={}){
     const detach=dj.attachStudio(studio,async track=>{studio.scene_import(track.name,track.score.source);studio.scene_select(track.name);dirty=true;lastFrame='';paint();});
     const stageButton=document.createElement('button');stageButton.textContent='Stage';stageButton.onclick=()=>options.shell.showStage().catch(report);root.querySelector('header').prepend(stageButton);
     let startupAudioError=null;if(!inherited){audio.demos={Studio:{format:'javascript',studio:true,source,url:location.href,overrides:{}}};audio.demo='Studio';}
-    if(!inherited)audio.demos.Studio.source=studio.source();const running=inherited?Promise.resolve():audio.load(audio.demos.Studio,'Studio').catch(error=>{startupAudioError=error;status.textContent=String(error);});let timer=null,resetting=false,pending=Promise.resolve(),dirty=true,lastSource=source,lastState='',lastFrame='',width=80,height=30,cw=8.4,ch=18;
+    if(!inherited)audio.demos.Studio.source=studio.source();const running=inherited?Promise.resolve():audio.load(audio.demos.Studio,'Studio').catch(error=>{startupAudioError=error;status.textContent=String(error);});let timer=null,resetting=false,pending=Promise.resolve(),dirty=true,lastRunningIdentity=null,lastSource=source,lastState='',lastFrame='',width=80,height=30,cw=8.4,ch=18;
     const report=error=>{status.textContent=String(error);console.error(error);};
     function resize(){const rect=canvas.getBoundingClientRect(),dpr=devicePixelRatio||1;canvas.width=Math.round(rect.width*dpr);canvas.height=Math.round(rect.height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.font='14px ui-monospace,Consolas,monospace';ctx.textBaseline='top';cw=ctx.measureText('M').width;ch=18;width=Math.max(20,Math.min(300,Math.floor(rect.width/cw)));height=Math.max(10,Math.min(120,Math.floor(rect.height/ch)));dirty=true;lastFrame='';}
     new ResizeObserver(resize).observe(canvas);const fit=()=>{root.style.height=`${window.visualViewport?.height||innerHeight}px`;};window.visualViewport?.addEventListener('resize',fit);fit();resize();
@@ -94,32 +93,39 @@ if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'i
     const demoSelect=root.querySelector('#studio-demo'),loadDemo=root.querySelector('#load-demo');
     let demos=[];
     catalogue.then(async entries=>{
-      demos=entries;await dj.catalogue();for(const track of dj.tracks)studio.scene_import(track.name,track.score.source);if(inherited?.active&&dj.primary)studio.scene_select(dj.tracks[dj.queue[dj.primary.entry].track].name);demoSelect.replaceChildren(...entries.map(entry=>{const option=document.createElement('option');option.value=entry.name;option.textContent=entry.name;return option;}));demoSelect.disabled=false;loadDemo.disabled=false;
+      demos=entries;await dj.catalogue();if(inherited?.active&&dj.primary){const track=dj.tracks[dj.queue[dj.primary.entry].track];studio.scene_import(track.name,track.score.source);studio.scene_select(track.name);}demoSelect.replaceChildren(...entries.map(entry=>{const option=document.createElement('option');option.value=entry.name;option.textContent=entry.name;return option;}));demoSelect.disabled=false;loadDemo.disabled=false;
       const requested=new URLSearchParams(location.search).get('demo');
-      if(requested!==null){
+      if(requested!==null&&!inherited?.base.score){
         const entry=resolveDemo(entries,requested);
         if(!entry){linkedDemoError=`Unknown demo: ${requested}. Choose a score from the demo list.`;report(linkedDemoError);return;}
         demoSelect.value=entry.name;await openDemo(entry,true);
+      }else if(inherited?.base.demo&&resolveDemo(entries,inherited.base.demo)){
+        demoSelect.value=resolveDemo(entries,inherited.base.demo).name;
       }else if(studio.source()===await defaultSource()){
         demoSelect.value=DEFAULT_DEMO;
       }
     }).catch(error=>{demoSelect.replaceChildren(new Option('Demos unavailable',''));report(error);});
-    async function openDemo(entry,reuse=false){
+    async function openDemo(entry,reuse=false,play=false){
       loadDemo.disabled=true;
       try{
         if(!entry)throw Error('Select a demo');
         const text=await demoSource(entry);await pending;
-        const next=new wasm.Studio(text,demoWorkspace(studio.state(),entry,text,reuse));
-        studio.free();studio=next;window.rustelStudio=next;
+        selectDemo(studio,entry,text);
         linkedDemoError=null;
         lastFrame='';lastState='';lastSource=text;dirty=true;
         localStorage.setItem('rustel-studio-workspace-v1',studio.state());
         localStorage.setItem('rustel-studio-file:browser/live.strudel',text);
         const url=new URL(location.href);url.searchParams.delete('sudio');url.searchParams.set('studio','');url.searchParams.set('demo',entry.name);history.replaceState(null,'',url);
-        paint();status.textContent=`Loaded ${entry.name} · Play evaluates the score`;
+        paint();status.textContent=`Loaded ${entry.name}`;
+        if(play){event(()=>studio.play());await pending;}
       }catch(error){if(reuse)linkedDemoError=String(error);report(error);}finally{loadDemo.disabled=false;}
     }
-    loadDemo.onclick=()=>openDemo(demos.find(entry=>entry.name===demoSelect.value));
+    loadDemo.onclick=()=>{
+      // Unlock audio in the click gesture, before fetching the selected demo.
+      audio.context ||= new AudioContext({latencyHint:'interactive'});
+      audio.context.resume().catch(report);
+      return openDemo(demos.find(entry=>entry.name===demoSelect.value),false,true);
+    };
     root.querySelector('#play').onclick=()=>{audio.context ||= new AudioContext({latencyHint:'interactive'});audio.context.resume().catch(report);event(()=>studio.play());};
     root.querySelector('#reset').onclick=async()=>{
       if(resetting||!window.confirm('Reset Studio? This replaces all scores with the starter score and restores the default layout.'))return;
@@ -137,7 +143,12 @@ if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'i
     };
     root.querySelector('#zen').onclick=()=>event(()=>studio.toggle_zen());
     root.querySelector('#stop').onclick=()=>event(()=>studio.stop());
-    root.querySelector('#keyboard').onclick=()=>input.focus();
+    const {mountStudioKeys}=await import(`./studio-keys.js?v=${studioVersion}`);
+    const navigationKeys=mountStudioKeys(root,root.querySelector('#keyboard'),{
+      press:(key,bits)=>event(()=>studio.key(key,bits)),
+      showKeyboard:()=>{if(matchMedia('(pointer: coarse)').matches)input.focus({preventScroll:true});else canvas.focus({preventScroll:true});},
+      hideKeyboard:()=>{input.blur();canvas.focus({preventScroll:true});}
+    });
     root.querySelector('#fullscreen').onclick=()=>document.fullscreenElement?document.exitFullscreen():root.requestFullscreen();
     root.querySelector('#save').onclick=()=>{const url=URL.createObjectURL(new Blob([studio.source()],{type:'text/plain'})),a=document.createElement('a');a.href=url;a.download='studio.strudel';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
     root.querySelector('#open').onclick=()=>root.querySelector('#studio-file').click();
@@ -161,8 +172,17 @@ if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'i
     await running.catch(report);
     foxy.enable();
     if(!audio.error&&!startupAudioError&&!linkedDemoError)status.textContent='Ready · Play evaluates the score';
-    let audioSequence=0,eventGeneration=0,lastEvent=0,lastIdlePaint=0;timer=setInterval(()=>{try{const live=dj.active?(dj.decks.find(d=>d.entry>=0&&dj.tracks[dj.queue[d.entry].track].name===studio.scene_name())||dj.primary)?.host||audio:audio;if(!dj.hasSet)audio.publish();if(`${live.session}:${live.generation}`!==eventGeneration){eventGeneration=`${live.session}:${live.generation}`;lastEvent=0;}const events=live.events.filter(e=>e.id>=lastEvent);if(events.length){lastEvent=Math.max(...events.map(e=>e.id))+1;studio.events(JSON.stringify(events),live.generation,live.frame/live.sampleRate,live.metadata?.cps||.5);}if(live.analyser&&audio.playing){const samples=new Float32Array(4096);live.analyser.fftSize=4096;live.analyser.getFloatTimeDomainData(samples);studio.audio(JSON.stringify({master:Array.from(samples),visuals:live.visuals||[]}),live.generation,++audioSequence,live.frame/live.sampleRate,live.sampleRate);}studio.transport(dj.active||(!dj.hasSet&&audio.playing),live.generation,live.frame/live.sampleRate*(live.metadata?.cps||.5),live.metadata?.cps||.5);dispatch();const state=studio.state();if(state!==lastState){lastState=state;localStorage.setItem('rustel-studio-workspace-v1',state);}if(dj.active&&dj.master){dj.master.gain.value=audio.volume*studio.gain();if(dj.primary)studio.scene_audible(dj.tracks[dj.queue[dj.primary.entry].track].name);}else if(audio.gain)audio.gain.gain.value=audio.volume*studio.gain();const next=studio.source();if(next!==lastSource){lastSource=next;localStorage.setItem('rustel-studio-file:browser/live.strudel',next);dirty=true;}if(!root.hidden&&(dirty||audio.playing||Date.now()-lastIdlePaint>250)){paint();dirty=false;lastIdlePaint=Date.now();}}catch(e){report(e);}},100);
+    function syncRunningSource(select=false){
+      const runtime=dj.active?dj.primary?.host:audio;
+      const text=runtime?.score?.source;if(typeof text!=='string')return;
+      const identity=JSON.stringify([runtime.session,runtime.generation,text]);
+      if(select||identity!==lastRunningIdentity){
+        studio.sync_live(text,BigInt(runtime.generation),select);
+        lastRunningIdentity=identity;lastFrame='';dirty=true;
+      }
+    }
+    let audioSequence=0,eventGeneration=0,lastEvent=0,lastIdlePaint=0;timer=setInterval(()=>{try{const live=dj.active?(dj.decks.find(d=>d.entry>=0&&dj.tracks[dj.queue[d.entry].track].name===studio.scene_name())||dj.primary)?.host||audio:audio;if(!dj.hasSet)audio.publish();if(`${live.session}:${live.generation}`!==eventGeneration){eventGeneration=`${live.session}:${live.generation}`;lastEvent=0;}const events=live.events.filter(e=>e.id>=lastEvent);if(events.length){lastEvent=Math.max(...events.map(e=>e.id))+1;studio.events(JSON.stringify(events),live.generation,live.frame/live.sampleRate,live.cpsAtFrame());}if(live.analyser&&audio.playing){const samples=new Float32Array(4096);live.analyser.fftSize=4096;live.analyser.getFloatTimeDomainData(samples);studio.audio(JSON.stringify({master:Array.from(samples),visuals:live.visuals||[]}),live.generation,++audioSequence,live.frame/live.sampleRate,live.sampleRate);}studio.transport(dj.active||(!dj.hasSet&&audio.playing),live.generation,live.cycleAtFrame(),live.cpsAtFrame());dispatch();const state=studio.state();if(state!==lastState){lastState=state;localStorage.setItem('rustel-studio-workspace-v1',state);}if(dj.active&&dj.master){dj.master.gain.value=audio.volume*studio.gain();if(dj.primary)studio.scene_audible(dj.tracks[dj.queue[dj.primary.entry].track].name);}else if(audio.gain)audio.gain.gain.value=audio.volume*studio.gain();syncRunningSource();const next=studio.source();if(next!==lastSource){lastSource=next;localStorage.setItem('rustel-studio-file:browser/live.strudel',next);dirty=true;}if(!root.hidden&&(dirty||audio.playing||Date.now()-lastIdlePaint>250)){paint();dirty=false;lastIdlePaint=Date.now();}}catch(e){report(e);}},100);
     window.addEventListener('pagehide',()=>{clearInterval(timer);unsubscribe();detach();studio.free();},{once:true});
-    return {root,show(){revealJump();root.hidden=false;lastFrame='';dirty=true;resize();paint();canvas.focus({preventScroll:true});},hide(){root.hidden=true;foxy.update([],cw,ch,false);}};
+    return {root,show(){syncRunningSource(!dj.active);revealJump();root.hidden=false;lastFrame='';dirty=true;resize();paint();canvas.focus({preventScroll:true});},hide(){navigationKeys.stop();root.hidden=true;foxy.update([],cw,ch,false);}};
   }catch(error){fail(error);throw error;}
 }

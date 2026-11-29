@@ -341,3 +341,36 @@ fn draw(frame: &Frame, b: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
     }
     line(&[[x_at(cycle), 0.], [x_at(cycle), h]], 0xffffff, b, window);
 }
+
+/// DJ master monitor, painted by GPUI on desktop and WASM at display resolution.
+pub fn dj_monitor(samples: Vec<f32>, peak: f32, live: bool) -> AnyElement {
+    canvas(|_,_,_|{},move |b,_,window,cx| {
+        window.with_content_mask(Some(ContentMask{bounds:b}),|window| {
+            let w=f32::from(b.size.width);let h=f32::from(b.size.height);
+            rect(0.,0.,w,h,0x101216,b,window);
+            label("MASTER SCOPE".into(),12.,6.,0xabb2bf,b,window,cx);
+            label(if live {"LIVE · post master"}else{"Stopped / waiting for audio"}.into(),(w-230.).max(150.),6.,0x71849a,b,window,cx);
+            let left=12.;let width=(w-24.).max(1.);let top=30.;let height=66.;
+            for i in 0..=4 {let y=top+height*i as f32/4.;line(&[[left,y],[left+width,y]],0x26313d,b,window);}
+            for i in 0..=8 {let x=left+width*i as f32/8.;line(&[[x,top],[x,top+height]],0x1d2731,b,window);}
+            let center=top+height/2.;
+            let trigger=(1..samples.len().min(256)).find(|&i|samples[i-1]<=0. && samples[i]>0.).unwrap_or(0);
+            let count=(samples.len().saturating_sub(trigger)).min(256);
+            if live && count>1 {
+                let points:Vec<_>=samples.iter().skip(trigger).take(count).enumerate().map(|(i,s)|[left+i as f32/(count-1) as f32*width,center-s.clamp(-1.,1.)*height*0.48]).collect();
+                line(&points,0x56d4cf,b,window);
+            }else{line(&[[left,center],[left+width,center]],0x58717a,b,window);}
+            let peak=if live&&peak.is_finite(){peak.max(0.)}else{0.};
+            let db=if peak>0.{20.*peak.log10()}else{-120.};
+            let level=((db+60.)/60.).clamp(0.,1.);
+            let meter_width=(width-115.).max(1.);
+            for i in 0..30 {
+                let threshold=-60.+i as f32*2.;
+                let color=if (i as f32)/30.<level {if threshold>=-6.{0xe06c75}else if threshold>=-18.{0xe5c07b}else{0x98c379}}else{0x26313d};
+                rect(left+i as f32*meter_width/30.,109.,(meter_width/30.-2.).max(1.),12.,color,b,window);
+            }
+            for db in [-60,-24,-12,0] {let x=left+(db+60) as f32/60.*meter_width;label(db.to_string(),x.min(left+meter_width-14.),126.,0x71849a,b,window,cx);}
+            label(if peak==0.{"Peak −∞ dB".into()}else{format!("Peak {db:+.1} dB")},left+meter_width+10.,107.,if peak>=1.{0xe06c75}else{0xabb2bf},b,window,cx);
+        });
+    }).size_full().into_any_element()
+}

@@ -34,3 +34,12 @@ export function demoWorkspace(state,entry,source,reuse=false){
   if(new TextEncoder().encode(serialized).length>2*1024*1024)throw Error('Studio workspace exceeds 2 MiB; close a scene before loading this demo');
   return serialized;
 }
+
+// Import into the connected Studio instance so its runtime and controls stay attached.
+export function selectDemo(studio,entry,source,reuse=true){
+  const workspace=JSON.parse(demoWorkspace(studio.state(),entry,source,reuse));
+  const document=workspace.documents[workspace.current];
+  const name=document.name.replace(/\.strudel$/i,'');
+  studio.scene_import(name,document.source);
+  studio.scene_select(name);
+}

@@ -12,6 +12,7 @@ pub struct Received<T> {
 }
 #[derive(Default)]
 pub struct State {
+    pub dj_view:Option<crate::app::dj_view::ViewState>,
     pub dj_stage:Option<Arc<Mutex<crate::dj_stage::Stage>>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub studio_requests: std::collections::VecDeque<crate::studio_mcp::Request>,

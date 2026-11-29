@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {WebDj,scoreBars,schedule} from './dj.js';
 globalThis.window={addEventListener(){},removeEventListener(){}};
 globalThis.location={href:'https://example.test/gpui-rustel/'};
+globalThis.AnalyserNode=class{constructor(){}connect(){}disconnect(){}getFloatTimeDomainData(samples){samples.fill(.125);}};
 globalThis.GainNode=class{constructor(context,{gain}){this.context=context;this.gain={value:gain,setTargetAtTime(value){this.value=value;}};}connect(){}disconnect(){}};
 class Host{
  constructor(viewer,options){this.viewer=viewer;this.context=options.context;this.options=options;this.generation=0;this.calls=[];this.sampleRate=48000;}
@@ -11,7 +12,7 @@ class Host{
  close(){this.closed=true;}
 }
 const packets=[],snapshots=[];
-const base={context:{currentTime:0,destination:{},resume:async()=>{}},volume:.25,viewer:{local_message(){}},enable:async()=>{},playback:async()=>{},publish(){},log(){}};
+const base={context:{currentTime:0,destination:{},resume:async()=>{}},volume:.25,viewer:{local_message(){}},enable:async()=>{},playback:async function(playing){this.playing=playing;},publish(){},log(){}};
 const dj=new WebDj(base,Host,{local_message(topic,json){if(topic==='music/snapshot')snapshots.push(JSON.parse(json));},dj_stage(json){packets.push(JSON.parse(json));}});
 dj.tracks=Array.from({length:4},(_,i)=>({name:`Song ${i}`,score:{format:'javascript',source:`const song${i}=note('c4');$:song${i}`,overrides:{}}}));
 dj.queue=[0,1,2].map(track=>({track,bars:16}));dj.fade=4;
@@ -30,3 +31,32 @@ base.context.currentTime=dj.anchor+(dj.plan.total+1)/dj.cps;dj.tick();await new 
 const frozen=dj.now();base.context.currentTime+=100;assert.equal(dj.now(),frozen);
 await dj.direct();assert(!dj.hasSet);assert(packets.at(-1).reset);
 console.log('PASS: two browser sessions share one output, scheduled overlap, independent on-air edit, queued launch, protected queue and frozen completion');
+
+await dj.direct();await dj.open();assert.equal(dj.viewState().open,true);assert.equal(dj.viewState().decks.length,2);
+const queued=dj.queue.length;await dj.viewCommand({action:'add',track:3});assert.equal(dj.queue.length,queued+1);
+await dj.viewCommand({action:'length',index:dj.queue.length-1,delta:16});
+await dj.viewCommand({action:'move',index:dj.queue.length-1,delta:-1});
+await dj.viewCommand({action:'mix',value:.3});assert.equal(dj.x,.3);assert.equal(dj.auto,false);
+await dj.viewCommand({action:'auto'});assert.equal(dj.auto,true);
+await dj.viewCommand({action:'remove',index:dj.queue.length-1});assert.equal(dj.queue.length,queued);
+dj.closeView();assert.equal(dj.viewState().open,false);
+console.log('PASS: shared GPUI view commands edit queue, mix and navigation through the browser audio adapter');
+
+await dj.start();const nextQueue=structuredClone(dj.queue),nextStart=dj.plan.starts[1];
+await dj.viewCommand({action:'next'});assert.deepEqual(dj.queue,nextQueue);assert.equal(dj.active,true);assert.equal(dj.auto,true);
+assert.equal(dj.decks[0].host.score.overrides.start_cycle,nextStart);assert.equal(dj.decks[1].host.score.overrides.start_cycle,0);
+base.context.currentTime=dj.anchor+(nextStart+.2)/dj.cps;dj.tick();assert(dj.decks.every(d=>d.gain>0));await dj.stop();
+console.log('PASS: Go to next cues the outgoing outro and incoming intro with an overlapping crossfade');
+
+base.gain=new GainNode(base.context,{gain:.25});dj.setMaster(-6);assert(Math.abs(base.gain.gain.value-.25*10**(-6/20))<1e-9);
+dj.setMaster(-60);assert.equal(base.gain.gain.value,0);dj.setMaster(0);assert.equal(base.gain.gain.value,.25);
+base.playing=true;base.demo='Standalone bachata';assert.equal(dj.hasSet,true);await dj.direct();assert.equal(dj.viewState().playing_title,'Standalone bachata');assert.equal(dj.viewState().playing,true);
+await dj.viewCommand({action:'play_song',index:1,immediate:true});assert.equal(dj.active,true);assert.equal(dj.decks[0].host.score.overrides.start_cycle,0);assert.equal(dj.viewState().current,0);
+base.context.currentTime=dj.anchor+.1;dj.tick();assert(dj.viewState().playing_title.includes(dj.tracks[dj.queue[0].track].name));
+assert.equal(dj.master.gain.value,.25);await dj.viewCommand({action:'master',db:-60});assert.equal(dj.master.gain.value,0);await dj.stop();
+console.log('PASS: actual playing title, immediate launch from zero and master gain/mute reach shared audio output');
+
+dj.hasSet=true;dj.active=true;dj.monitor=new AnalyserNode();
+const monitored=dj.viewState();assert.equal(monitored.scope.length,512);assert.equal(monitored.peak,.125);assert.equal(monitored.audio_live,true);
+dj.active=false;const silent=dj.viewState();assert.equal(silent.peak,0);assert(silent.scope.every(v=>v===0));assert.equal(silent.audio_live,false);
+console.log('PASS: shared GPUI DJ monitor receives mixed audio samples and clears when stopped');

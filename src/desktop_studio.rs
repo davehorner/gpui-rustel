@@ -18,10 +18,19 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Deck sessions are reused for other songs; a named scene is an independent
+// document, even when its source still equals the last runtime snapshot.
+fn adopt_runtime_source(ui:&mut StudioUi,scene_mode:bool,previous:&str,source:&str,generation:u64)->Result<bool,String>{
+    let replace=!scene_mode && (ui.source()==previous || ui.host_document().2.eq_ignore_ascii_case("live.strudel"));
+    ui.host_source(source,generation,replace)?;
+    Ok(replace)
+}
+
 pub struct SceneLaunch {
     pub name:String, pub request:u64, pub revision:u64, pub source:String,
     remote:Option<(crate::studio_mcp::Reply,u64)>,
 }
+impl SceneLaunch {pub fn from_score(name:String,source:String)->Self {Self{name,source,request:0,revision:0,remote:None}}}
 struct Evaluation {
     accepted:bool,
     scene:Option<u64>,
@@ -281,6 +290,8 @@ impl DesktopStudio {
             .collect()
     }
     pub fn draft_source(&self)->String {self.ui.source()}
+    pub fn master_db(&self)->f32 {let gain=self.ui.gain();if gain<=0.{-60.}else{20.*gain.log10()}}
+    pub fn set_master_db(&mut self,db:f32,cx:&mut Context<Self>){self.ui.host_master_gain_db(db.clamp(-60.,64.));cx.notify();}
     pub fn play(&mut self, cx: &mut Context<Self>) {
         let result = self.ui.play();
         self.event_result(result, cx);
@@ -493,12 +504,11 @@ impl DesktopStudio {
             || self.generation != s.generation
             || self.running_source != s.source)
         {
-            // An external demo/MCP edit follows into a clean editor; preserve an unsent draft.
-            let clean = self.ui.source() == self.running_source;
-            if let Err(error) = self.ui.host_source(&s.source, s.generation, clean) {
-                self.status = error;
-            } else if !clean && self.ui.source() != s.source {
-                self.status = "Running score changed; Studio draft preserved".into();
+            // Live follows the runtime; preserve independent unsent scene drafts.
+            match adopt_runtime_source(&mut self.ui,self.scene_mode,&self.running_source,&s.source,s.generation) {
+                Err(error)=>self.status=error,
+                Ok(false) if self.ui.source()!=s.source=>self.status="Running score changed; Studio draft preserved".into(),
+                Ok(_)=>{},
             }
             self.session = s.session.clone();
             self.generation = s.generation;
@@ -551,7 +561,7 @@ impl DesktopStudio {
                 Err(mpsc::TryRecvError::Empty) => {}
             }
         }
-        let gain = self.ui.gain();
+        let gain = self.ui.gain().min(1584.8933);
         if self.sent_master_gain != Some(gain) && self.master_gain_reply.is_none() && bridge.is_hosted() {
             let mut c = command();
             c.master_gain = Some(gain);
@@ -1234,6 +1244,38 @@ mod tests {
         assert!(foxy_motion(&adjacent, 0.9).lift > 0.);
         assert_eq!(foxy_motion(&adjacent, 1.).pitch, 67.);
         assert_eq!(foxy_motion(&adjacent, 1.).lift, 0.);
+    }
+    #[test]
+    fn reused_dj_decks_never_overwrite_named_scene_documents() {
+        std::thread::Builder::new().stack_size(16*1024*1024).spawn(|| {
+            let medianoche=include_str!("../demos/Bachata seda de medianoche.strudel");
+            let amatista=include_str!("../demos/Bachata marea de amatista.strudel");
+            let azahar=include_str!("../demos/Bachata cartas de azahar.strudel");
+            let state=serde_json::json!({"current":0,"documents":[
+                {"name":"Medianoche.strudel","source":medianoche},
+                {"name":"Amatista.strudel","source":amatista},
+                {"name":"Azahar.strudel","source":azahar}
+            ]}).to_string();
+            let mut ui=StudioUi::new(medianoche,Some(&state)).unwrap();
+            let identity=ui.host_document().0;
+            let mut previous=medianoche;
+            for (source,generation) in [(medianoche,6),(amatista,7),(azahar,7),(medianoche,8)] {
+                assert!(!super::adopt_runtime_source(&mut ui,true,previous,source,generation).unwrap());
+                ui.transport(true,generation,12.,128./240.);
+                ui.render(100,35).unwrap();
+                assert_eq!(ui.host_document().0,identity);
+                assert_eq!(ui.source(),medianoche,"runtime reuse replaced Medianoche's editor");
+                let documents:serde_json::Value=serde_json::from_str(&ui.state()).unwrap();
+                assert_eq!(documents["documents"][0]["source"],medianoche);
+                assert_eq!(documents["documents"][1]["source"],amatista);
+                assert_eq!(documents["documents"][2]["source"],azahar);
+                previous=source;
+            }
+            assert!(!ui.commands().contains("evaluate"));
+            let mut live=StudioUi::new(medianoche,None).unwrap();
+            assert!(super::adopt_runtime_source(&mut live,false,medianoche,amatista,9).unwrap());
+            assert_eq!(live.source(),amatista,"Live still follows the running source");
+        }).unwrap().join().unwrap();
     }
     #[test]
     fn remote_draft_edits_are_undoable_and_do_not_queue_playback() {

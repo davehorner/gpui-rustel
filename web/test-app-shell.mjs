@@ -18,3 +18,10 @@ const concurrent=new BrowserApplication({});let creations=0;
 concurrent.createStudio=async()=>{creations++;await new Promise(resolve=>setImmediate(resolve));return studio;};
 await Promise.all([concurrent.showStudio(),concurrent.showStudio()]);assert.equal(creations,1);
 console.log('PASS: concurrent Studio opens share one initialization');
+
+const routed=new BrowserApplication({});let djOpens=0,djCloses=0;
+const sharedDj={open:async()=>{djOpens++;},closeView(){djCloses++;}};
+routed.startStage=async()=>routed.adopt(audio,sharedDj);
+await routed.showDj();assert.equal(djOpens,1);assert(new URL(location.href).searchParams.has('dj'));assert.equal(routed.audio,audio);
+await routed.showStage();assert(!new URL(location.href).searchParams.has('dj'));assert(djCloses>0);
+console.log('PASS: DJ route retains the same GPUI surface and audio owner');

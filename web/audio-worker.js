@@ -30,6 +30,13 @@ self.onmessage=async({data})=>{
   try{
     if(data.kind==='decoded'){const pending=decodes.get(data.request);if(pending){decodes.delete(data.request);clearTimeout(pending.timer);if(data.error)pending.reject(Error(data.error));else pending.resolve({pcm:data.pcm,sampleRate:data.sampleRate,channels:data.channels});}return;}
     if(data.kind==='studio-control'&&data.generation===generation&&engine){if(data.control.type==='slider')engine.set_slider(data.control.id,data.control.value);else if(data.control.type==='orbit-gain')engine.set_orbit_gain(data.control.orbit,data.control.gain);return;}
+    if(data.kind==='tempo'){
+      try{
+        if(data.generation!==generation||!engine)throw Error('Stale browser tempo request');
+        const cycle=engine.set_tempo(data.cps);
+        self.postMessage({kind:'tempo-result',request:data.request,generation,frame:engine.frame(),cycle,cps:data.cps});
+      }catch(error){self.postMessage({kind:'tempo-result',request:data.request,generation:data.generation,error:String(error)});}return;
+    }
     if(data.kind==='channel'){pipe?.close();pipe=data.port;pipe.onmessage=({data})=>render(data);pipe.start();}
     if(data.kind==='cancel-load'){loadSerial++;return;}
     if(data.kind==='load'){

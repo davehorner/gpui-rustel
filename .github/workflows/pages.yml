@@ -41,7 +41,7 @@ jobs:
           node web/test-app-shell.mjs
           node web/test-dj-worklet.mjs
           node web/test-startup.mjs
-          node web/test-demo-catalog.mjs
+          node web/test-studio-keys.mjs
           node web/test-foxy-views.mjs
           node web/test-sample-library.mjs
           node vendor/gpui-nightshade/web/test-touch.mjs
@@ -53,6 +53,7 @@ jobs:
         run: |
           python wasm-studio/build.py --target nodejs --out target/rustel-browser-studio-test
           node wasm-studio/test-studio.cjs
+          node web/test-demo-catalog.mjs
       - name: Check JavaScript scores and installed PCM
         run: |
           node wasm-audio/test-javascript.cjs

@@ -200,6 +200,7 @@ pub fn extension(
                     });
                 }
                 "set_music_tempo" => {
+                    if s.session.starts_with("dj-") {return Err("DJ tempo is owned by the running scene set".into());}
                     c.tempo = Some(TempoSettings {
                         bpm: args["bpm"].as_f64().ok_or("Invalid BPM")?,
                         top: args["top"]
@@ -210,7 +211,8 @@ pub fn extension(
                             .as_u64()
                             .and_then(|n| u32::try_from(n).ok())
                             .ok_or("Invalid denominator")?,
-                    })
+                    });
+                    if hosted {c.source_update=Some(crate::score_tempo::rewrite(&s.source,c.tempo.as_ref().unwrap())?);}
                 }
                 "set_music_lane_transpose" => {
                     c.lane = text(&args, "lane")?.into();
@@ -246,7 +248,7 @@ pub fn extension(
             if state.pending.len() >= 64 {
                 return Err("Music command queue is full".into());
             }
-            let score_change = c.source_update.is_some() || c.demo.is_some();
+            let score_change = (c.source_update.is_some() && c.tempo.is_none()) || c.demo.is_some();
             let request = c.request.clone();
             let (tx, rx) = mpsc::sync_channel(1);
             state.pending.insert(

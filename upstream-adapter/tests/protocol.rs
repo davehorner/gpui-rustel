@@ -161,6 +161,19 @@ fn owned_upstream_process_streams_and_acknowledges() {
     let snapshot = snapshot.unwrap();
     assert!(!snapshot.events.is_empty());
     assert!(audio);
+    // Exercise the actual CLI protocol, not just JSON encoding. An outdated
+    // executable silently ignored this command and left Studio's fader inert.
+    for (request,gain) in [("master-mute",0.),("master-quiet",0.25),("master-reset",1.)] {
+        let mut c=command(&snapshot.session,snapshot.generation,request);
+        c.master_gain=Some(gain);hosted.send(c).unwrap();
+        let deadline=Instant::now()+Duration::from_secs(5);
+        let mut acknowledged=false;
+        while Instant::now()<deadline {
+            if let Ok(Output::Response(r))=hosted.events.recv_timeout(Duration::from_millis(100))
+                && r.request==request {assert!(r.accepted,"{}",r.message);acknowledged=true;break;}
+        }
+        assert!(acknowledged,"runtime did not acknowledge {request}");
+    }
     let mut c = command(&snapshot.session, snapshot.generation, "transpose");
     c.semitones = 7;
     hosted.send(c).unwrap();

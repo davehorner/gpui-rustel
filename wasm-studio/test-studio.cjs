@@ -98,3 +98,27 @@ scenes.scene_select('First');assert.equal(scenes.scene_name(),'First');assert.ma
 scenes.key('a',2);scenes.paste('$:note("f4").s("sine")');scenes.scene_select('Second');assert.match(scenes.source(),/e4/);
 scenes.scene_select('First');assert.match(scenes.source(),/f4/);scenes.scene_audible('Second');assert(!scenes.commands().includes('evaluate'));scenes.free();
 console.log('PASS: browser Studio scene selection preserves independent drafts without launching audio');
+
+const tempoStudio=new Studio('setcpm(120/4)\n$: s("bd")');
+const retimed='// @tempo bpm=100 top=3 bottom=4\nsetcpm(100/3)\n$: s("bd")';
+tempoStudio.sync_source(retimed,2n,true);assert.equal(tempoStudio.source(),retimed);
+tempoStudio.key('a',2);tempoStudio.paste('$: s("hh")');const unsent=tempoStudio.source();
+tempoStudio.sync_source('setcpm(90/3)\n$: s("bd")',3n,false);assert.equal(tempoStudio.source(),unsent);tempoStudio.free();
+console.log('PASS: external tempo edits follow into clean Studio and preserve unsent drafts');
+
+// A restored Live tab is a runtime mirror; another scene remains an independent draft.
+const liveMirror=new Studio('setcpm(120/4)\n$: s("bd")');
+liveMirror.scene_import('Other','$: s("hh")');liveMirror.scene_select('Other');
+liveMirror.key('a',2);liveMirror.paste('$: s("sd hh")');const otherDraft=liveMirror.source();
+const runningCode='// @tempo bpm=95 top=6 bottom=8\nsetcpm(95*8/(4*6))\n$: s("bd")';
+liveMirror.sync_live(runningCode,5n,false);assert.equal(liveMirror.scene_name(),'Other');assert.equal(liveMirror.source(),otherDraft);
+liveMirror.sync_live(runningCode,5n,true);assert.equal(liveMirror.scene_name(),'live');assert.equal(liveMirror.source(),runningCode);
+const restoredLive=new Studio('old startup text',liveMirror.state());restoredLive.sync_live(runningCode.replace('95','105'),5n,true);assert.equal(restoredLive.source(),runningCode.replace('95','105'));restoredLive.free();
+liveMirror.scene_select('Other');assert.equal(liveMirror.source(),otherDraft);assert(!liveMirror.commands().includes('evaluate'));liveMirror.free();
+console.log('PASS: Live mirrors running source on restore and entry while other scene drafts survive');
+
+const djMaster=new Studio('$: s("bd")');djMaster.set_master_db(-6);assert(Math.abs(djMaster.gain()-10**(-6/20))<.0001);djMaster.set_master_db(-60);assert.equal(djMaster.gain(),0);djMaster.set_master_db(64);assert(Math.abs(djMaster.gain()-10**(64/20))<.1);djMaster.free();
+console.log('PASS: DJ master uses the Studio master bus including exact mute and 64 dB boost');
+
+const keyboardScore=new Studio('const bass=note("c2").s("sine");\n$: bass');keyboardScore.frame(80,24);keyboardScore.commands();keyboardScore.key('ArrowDown',0);keyboardScore.key('ArrowRight',0);keyboardScore.key('Enter',2);assert(JSON.parse(keyboardScore.commands()).some(c=>c.type==='evaluate'));keyboardScore.free();
+console.log('PASS: overlay arrow names and Ctrl+Enter reach the real Studio evaluator');

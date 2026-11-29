@@ -162,3 +162,35 @@ perspective varyings to work around the reproduced Adreno pipeline failure.
 Studio 3D Foxy cameras require a click or tap to select the view before dragging or zooming. Clicking elsewhere or using a menu releases camera focus. Unselected wheel/touch drags scroll the editor. Menus and logs cover only their overlapping area; the rest of each 3D view stays visible, using the shared renderer.
 
 The web Stage and Studio now include the scene DJ queue: choose **DJ**, start a set, and select a song to edit its Studio scene without stopping playback. Studio, Stage, and the shared Foxy renderer stay in one document with direct calls; switching surfaces preserves the browser audio output and editor drafts. Ordinary Apply remains direct playback outside a DJ set. See [DJ mode](docs/dj-mode.md).
+
+### Transport tempo and meter
+
+The Stage transport provides a BPM slider (commit on release), a BPM preset
+selector, beats per bar, and beat-unit selectors. Changes rewrite real
+`setcpm`/`setcps` calls and BPM/meter comments, with a `// @tempo` marker to
+retain the selected meter. Known arrangement duration estimates update too.
+The owned desktop host saves its active score file and a matching demo when
+Studio is executing a private copy; playback uses the existing runtime clock.
+The browser bends the existing WASM clock without restarting the song or reloading
+samples. It retains edited tempo/source per demo in local storage and follows
+it into Studio’s Live document. Live mirrors the running score, including when
+restoring a workspace or returning from Stage; other scene drafts remain separate. A new published demo invalidates that local
+copy. Browser transport edits do not write files in the repository.
+DJ decks keep the scene set's shared tempo; the single-song controls are
+inactive there.
+
+The shared GPUI DJ view shows the on-air song, Play/Stop, per-song Play
+(crossfade) and Play immediately (hard cut from the beginning, followed by the
+remaining queue). Its master fader shares Studio's output bus: -60 dB mutes,
+0 dB resets, and boost extends to +64 dB.
+
+In browser Studio, Keyboard toggles a compact arrow-key, Tab, Esc, and Ctrl+Enter overlay. Holding an arrow repeats until release or dismissal.
+It supports desktop mouse and mobile touch; on mobile it also focuses text
+input for the software keyboard.
+
+The DJ monitor is drawn in GPUI on desktop and web, with a live post-master
+waveform and peak meter. Native DJ decks also publish per-pattern audio taps
+for Studio scopes. Named Studio song tabs retain independent source drafts
+when A/B decks are reused for other songs; only Live follows runtime source
+changes. Loading a browser demo selects its existing tab when available and
+plays it, without importing the entire catalogue into the workspace.

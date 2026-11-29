@@ -44,6 +44,7 @@ pub struct BrowserEngine {
     frame: u64,
     sample_rate: u32,
     cps: f64,
+    cycle_origin: f64,
     solo: Option<usize>,
     events: Vec<Value>,
     id: u64,
@@ -98,10 +99,21 @@ impl BrowserEngine {
             frame: 0,
             sample_rate,
             cps,
+            cycle_origin: 0.,
             solo: score.solo,
             events: vec![],
             id: 0,
         })
+    }
+    pub fn set_tempo(&mut self, cps: f64) -> Result<f64, String> {
+        if !cps.is_finite() || !(0.001..=100.).contains(&cps) {return Err("Invalid tempo".into());}
+        let now=self.frame as f64/self.sample_rate as f64;
+        let cycle=self.cycle_origin+now*self.cps;
+        for track in &mut self.tracks {
+            track.scheduler.retime(now,cps,cycle);
+            track.scheduler.requery_active_from(now,now).ok_or("Could not retime active lane")?;
+        }
+        self.cycle_origin=cycle-now*cps;self.cps=cps;Ok(cycle)
     }
     pub fn render(&mut self, frames: usize) -> Result<Vec<f32>, String> {
         if !(128..=8192).contains(&frames) {

@@ -486,6 +486,24 @@ impl Hosted {
                                     });
                                     if let Err(message)=result{let _=tx.try_send(Output::Response(Response{request,accepted:false,message}));}continue;
                                 }
+                                if c.tempo.is_some() && let Some(text)=&c.source_update {
+                                    // A tempo edit keeps the live process/clock and persists the score.
+                                    let result=c.validate(&adapter.snapshot).map_err(str::to_owned).and_then(|()| {
+                                        let previous=source(&config.score).map_err(|e|e.to_string())?;
+                                        std::fs::write(&config.score,text).map_err(|e|format!("Could not save score tempo: {e}"))?;
+                                        // Studio uses a private execution copy. Also save its matching
+                                        // named demo, but never overwrite an independently edited file.
+                                        if let Some(path)=demos.get(&adapter.snapshot.demo) && *path!=config.score
+                                            && source(path).is_ok_and(|original|same_score_source(&original,&previous)) {
+                                            std::fs::write(path,text).map_err(|e|format!("Could not save demo tempo: {e}"))?;
+                                        }
+                                        let mut live=(*c).clone();live.source_update=None;
+                                        let value=adapter.encode(live)?;
+                                        process.as_ref().ok_or("Runtime stopped".to_owned())?.writer.try_send(value).map_err(|_|"Runtime control queue unavailable".to_owned())
+                                    });
+                                    if let Err(message)=result {let _=tx.try_send(Output::Response(Response{request,accepted:false,message}));}
+                                    continue;
+                                }
                                 if let Some(text)=&c.source_update {
                                     let result=c.validate(&adapter.snapshot).map_err(str::to_owned).and_then(|()| {
                                         let score=editor_score(&config,text,&mut editor_files)?;

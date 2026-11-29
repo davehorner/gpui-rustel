@@ -59,8 +59,26 @@ impl Studio {
     pub fn clipboard_status(&mut self, message: &str) {
         self.inner.clipboard_status(message);
     }
+    pub fn set_master_db(&mut self,db:f32) {on_caller_stack(||self.inner.host_master_gain_db(db));}
     pub fn gain(&self) -> f32 {
         self.inner.gain()
+    }
+    /// Live is the runtime mirror, independent of whichever scene is being edited.
+    pub fn sync_live(&mut self, source: &str, generation: u64, select: bool) -> Result<(),JsValue> {
+        let previous=self.scene_name();
+        on_caller_stack(|| {
+            self.inner.host_scene_import("live",source)?;
+            self.inner.host_scene_named("live")?;
+            self.inner.host_source(source,generation,true)?;
+            self.inner.host_scene_audible("live");
+            if !select && previous!="live" {self.inner.host_scene_named(&previous)?;}
+            Ok::<(),String>(())
+        }).map_err(error)?;
+        self.bindings=source_identity::bindings(&self.inner.source());Ok(())
+    }
+    pub fn sync_source(&mut self, source: &str, generation: u64, replace_editor: bool) -> Result<(),JsValue> {
+        on_caller_stack(||self.inner.host_source(source,generation,replace_editor)).map_err(error)?;
+        self.bindings=source_identity::bindings(&self.inner.source());Ok(())
     }
     pub fn source(&self) -> String {
         self.inner.source()

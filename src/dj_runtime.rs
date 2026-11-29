@@ -58,7 +58,33 @@ enum DeckCommand {
     Retime,
     Stop,
 }
+// Single callback writer; bounded snapshots keep UI reads off the audio thread.
+struct MixTap {
+    version: AtomicU64,
+    end: AtomicU64,
+    samples: [AtomicU32; rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES],
+}
+impl MixTap {
+    fn new()->Self {Self{version:AtomicU64::new(0),end:AtomicU64::new(0),samples:std::array::from_fn(|_|AtomicU32::new(0))}}
+    fn copy(&self,window:&mut [f32;rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES])->Option<u64>{
+        for _ in 0..2 {
+            let version=self.version.load(Ordering::Acquire);
+            if version%2!=0 {continue;}
+            let end=self.end.load(Ordering::Acquire);
+            if end==0 {return None;}
+            let len=window.len() as u64;
+            for (i,sample) in window.iter_mut().enumerate(){
+                let position=end as i128-len as i128+i as i128;
+                *sample=if position<0 {0.}else{f32::from_bits(self.samples[position as usize%len as usize].load(Ordering::Relaxed))};
+            }
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.version.load(Ordering::Acquire)==version {return Some(end);}
+        }
+        None
+    }
+}
 struct Shared {
+    mix_tap: MixTap,
     peak: AtomicU32,
     frames: AtomicU64,
     offset: AtomicU64,
@@ -89,6 +115,7 @@ impl Host {
         let (tx, rx) = mpsc::sync_channel(64);
         let (out, events) = mpsc::channel();
         let shared = Arc::new(Shared {
+            mix_tap: MixTap::new(),
             peak: AtomicU32::new(0),
             frames: AtomicU64::new(0),
             offset: AtomicU64::new(0f64.to_bits()),
@@ -203,6 +230,11 @@ fn run(
             }),
             ..Default::default()
         };
+        let mut mix_analyzer=rustel_runtime::ui_analysis::UiAudioAnalyzer::new();
+        let mut mix_window=[0.;rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES];
+        let mut mix_end=0;
+        let mut mix_sequence=0;
+        let mut last_mix=std::time::Instant::now();
         while !shared.closed.load(Ordering::Acquire) {
             let cycle = shared.cycle(rate);
             let current = set
@@ -358,6 +390,13 @@ fn run(
             clock.cycle = shared.cycle(rate);
             clock.transport.as_mut().unwrap().paused = shared.stopped.load(Ordering::Acquire);
             let _ = out.send(Output::Snapshot(Box::new(clock.clone())));
+            if last_mix.elapsed()>=Duration::from_millis(80) {
+                if let Some(end)=shared.mix_tap.copy(&mut mix_window) && end!=mix_end {
+                    let reduced=mix_analyzer.analyze(&mix_window);mix_sequence+=1;mix_end=end;
+                    let _=out.send(Output::Audio(music_link::AudioFrame{version:1,session:clock.session.clone(),generation:clock.generation,sequence:mix_sequence,stream_id:id,epoch:0,end_frame:end,sample_rate:rate,device_time:end as f64/rate as f64,scope:reduced.scope.to_vec(),spectrum:reduced.spectrum.to_vec(),sides:Vec::new(),visuals:Vec::new()}));
+                }
+                last_mix=std::time::Instant::now();
+            }
             if !shared.stopped.load(Ordering::Acquire)
                 && let Some(request) = initial_request.take()
             {
@@ -417,6 +456,8 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                         }
                     }
                     let master = f32::from_bits(shared.master.load(Ordering::Acquire));
+                    shared.mix_tap.version.fetch_add(1,Ordering::AcqRel);
+                    let mix_start=shared.mix_tap.end.load(Ordering::Relaxed);
                     for (frame, samples) in block.chunks_exact_mut(channels).enumerate() {
                         for d in 0..2 {
                             gains[d] += (target[d] - gains[d]) * 0.002;
@@ -424,6 +465,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                         let l = (a[frame * 2] * gains[0] + b[frame * 2] * gains[1]) * master;
                         let r =
                             (a[frame * 2 + 1] * gains[0] + b[frame * 2 + 1] * gains[1]) * master;
+                        shared.mix_tap.samples[(mix_start as usize+frame)%rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES].store(((l.clamp(-1.,1.)+r.clamp(-1.,1.))*0.5).to_bits(),Ordering::Relaxed);
                         shared
                             .peak
                             .fetch_max(l.abs().max(r.abs()).to_bits(), Ordering::Relaxed);
@@ -440,6 +482,8 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                             *sample = T::from_sample(v.clamp(-1., 1.));
                         }
                     }
+                    shared.mix_tap.end.store(mix_start+frames as u64,Ordering::Relaxed);
+                    shared.mix_tap.version.fetch_add(1,Ordering::Release);
                     if !shared.stopped.load(Ordering::Acquire) {
                         shared.frames.fetch_add(frames as u64, Ordering::Release);
                     }
@@ -489,6 +533,7 @@ fn deck_worker(
     let mut analyzer = rustel_runtime::ui_analysis::UiAudioAnalyzer::new();
     let mut analysis = [0.; rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES];
     let mut sequence = 0;
+    let mut visual_mask=0u64;
     while !shared.closed.load(Ordering::Acquire) {
         for action in rx.try_iter().take(8) {
             let now = device.clock_seconds();
@@ -560,6 +605,9 @@ fn deck_worker(
                         cut,
                     );
                     device.resume();
+                    let layout=rustel_runtime::ui_events::visual_layout_with_lanes(&song.source,session.generation(),session.active_ui_lanes()).map_err(|e|e.to_string())?;
+                    visual_mask=layout.ui_layout.visuals.iter().filter(|v|matches!(v.kind.as_str(),"scope"|"tscope"|"spectrum")).filter_map(|v|v.slot).fold(0,|mask,slot|mask|(1u64<<slot));
+                    device.reset_visual_analysis_mask(visual_mask);
                     adapter.set_source(song.source.clone());
                     published = 0;
                 }
@@ -623,6 +671,16 @@ fn deck_worker(
                 && let Some(metadata) = device.copy_analysis_window(&mut analysis)
             {
                 let reduced = analyzer.analyze(&analysis);
+                let mut visuals=Vec::with_capacity(visual_mask.count_ones() as usize);
+                let mut slots=visual_mask;
+                while slots!=0 {
+                    let slot=slots.trailing_zeros() as u8;slots&=slots-1;
+                    if let Some(snapshot)=device.copy_visual_analysis_window(slot,&mut analysis)
+                        && snapshot.stream_id==metadata.stream_id && snapshot.sample_rate==metadata.sample_rate {
+                        let frame=analyzer.analyze(&analysis);
+                        visuals.push(music_link::VisualAudioFrame{slot,scope:frame.scope.to_vec(),spectrum:frame.spectrum.to_vec()});
+                    }
+                }
                 sequence += 1;
                 let _ = out.send(Output::Audio(music_link::AudioFrame {
                     version: 1,
@@ -637,7 +695,7 @@ fn deck_worker(
                     scope: reduced.scope.to_vec(),
                     spectrum: reduced.spectrum.to_vec(),
                     sides: Vec::new(),
-                    visuals: Vec::new(),
+                    visuals,
                 }));
             }
             if session.generation() != published || last_ui.elapsed() > Duration::from_millis(80) {
@@ -706,6 +764,70 @@ fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mix_tap_keeps_latest_window_and_rejects_incomplete_write() {
+        let tap=MixTap::new();let mut window=[0.;rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES];
+        assert_eq!(tap.copy(&mut window),None);
+        for i in 0..window.len(){tap.samples[i].store((i as f32).to_bits(),Ordering::Relaxed);}
+        tap.end.store((window.len()+3) as u64,Ordering::Release);
+        assert_eq!(tap.copy(&mut window),Some((window.len()+3) as u64));
+        assert_eq!(window[0],3.);assert_eq!(*window.last().unwrap(),2.);
+        tap.version.store(1,Ordering::Release);assert_eq!(tap.copy(&mut window),None);
+    }
+    #[test]
+    #[ignore = "opens the native audio output to verify final master gain"]
+    fn master_control_changes_the_rendered_deck_output() {
+        let host=Host::spawn(serde_json::json!({"songs":[{"track":0,"title":"Master test","source":"note('c4').s('sine').gain(.005).sustain(1).release(.1).scope()","start":0.,"bars":64}],"total":64.}),"start-master-test".into()).unwrap();
+        let deadline=std::time::Instant::now()+Duration::from_secs(20);
+        while host.shared.stopped.load(Ordering::Acquire) || f32::from_bits(host.shared.peak.load(Ordering::Acquire))<=0.00001 {
+            assert!(std::time::Instant::now()<deadline,"DJ output did not start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let deadline=std::time::Instant::now()+Duration::from_secs(3);
+        loop {
+            assert!(std::time::Instant::now()<deadline,"pattern scope must receive live deck samples");
+            if let Ok(Output::Audio(a))=host.events.recv_timeout(Duration::from_millis(30))
+                && a.session.starts_with("dj-deck-") && a.visuals.iter().any(|v|v.scope.iter().any(|s|s.abs()>0.)) {assert!(a.valid());break;}
+        }
+        for (request,gain) in [("mute",0.),("quiet",0.25),("unity",1.)] {
+            let mut c=crate::bridge::command();c.request=request.into();c.master_gain=Some(gain);
+            host.send(c).unwrap();
+            let deadline=std::time::Instant::now()+Duration::from_secs(3);
+            loop {
+                assert!(std::time::Instant::now()<deadline,"missing {request} acknowledgement");
+                if let Ok(Output::Response(r))=host.events.recv_timeout(Duration::from_millis(50)) && r.request==request {assert!(r.accepted,"{}",r.message);break;}
+            }
+            assert_eq!(f32::from_bits(host.shared.master.load(Ordering::Acquire)),gain);
+            std::thread::sleep(Duration::from_millis(100));
+            host.shared.peak.store(0,Ordering::Release);
+            let before=host.shared.frames.load(Ordering::Acquire);
+            let mut peak=0f32;
+            for _ in 0..25 {
+                std::thread::sleep(Duration::from_millis(20));
+                peak=peak.max(f32::from_bits(host.shared.peak.swap(0,Ordering::AcqRel)));
+            }
+            assert!(host.shared.frames.load(Ordering::Acquire)>before,"master must not stop the transport");
+            if gain==0. {assert_eq!(peak,0.,"mute must silence the actual output callback");}
+            else {assert!(peak>0.,"unmuting must restore rendered audio");}
+            let deadline=std::time::Instant::now()+Duration::from_secs(3);
+            let mut frames=Vec::new();
+            while frames.len()<2 {
+                assert!(std::time::Instant::now()<deadline,"mixed scope telemetry must keep updating");
+                if let Ok(Output::Audio(a))=host.events.recv_timeout(Duration::from_millis(30))
+                    && a.session.starts_with("dj-clock-") {
+                    assert!(a.valid());frames.push(a);
+                }
+            }
+            assert!(frames[1].sequence>frames[0].sequence);
+            assert!(frames[1].end_frame>frames[0].end_frame);
+            // Read the latest window rather than any telemetry queued before the gain change.
+            let mut window=[0.;rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES];
+            if let Some(_)=host.shared.mix_tap.copy(&mut window) {
+                if gain==0. {assert!(window.iter().all(|v|*v==0.));}
+                else {assert!(window.iter().any(|v|v.abs()>0.));}
+            }
+        }
+    }
     #[test]
     fn reused_session_requeries_after_a_song_clock_change() {
         std::thread::Builder::new().stack_size(16*1024*1024).spawn(|| {

@@ -20,7 +20,9 @@ const engine=new JavaScriptEngine('samples({fixture:["tone.wav"]}, "https://exam
 assert.equal(JSON.parse(engine.metadata_json()).samples.length,1);assert(engine.needs_sample('{"s":"fixture","note":48}'));
 const pcm=Float32Array.from({length:48000},(_,i)=>Math.sin(i*2*Math.PI*220/48000)*0.1),id=engine.install_pcm(48000,1,pcm);
 engine.register_bank('fixture',JSON.stringify([{id,variant:0,variant_count:1,root:48,duration:1}]));assert(!engine.needs_sample('{"s":"fixture","note":48}'));
-const output=engine.render(4096);assert(output.some(v=>Math.abs(v)>0.001));assert.equal(JSON.parse(engine.missing_json()).length,0);engine.free();
+const output=engine.render(4096);assert(output.some(v=>Math.abs(v)>0.001));assert.equal(JSON.parse(engine.missing_json()).length,0);
+const installedFrame=engine.frame();engine.set_tempo(.7);assert.equal(engine.frame(),installedFrame);
+assert(!engine.needs_sample('{"s":"fixture","note":48}'));assert(engine.render(4096).some(v=>Math.abs(v)>.001));engine.free();
 // Studio visual taps remain receiver-isolated, and orbit faders reach real DSP.
 const visuals=new JavaScriptEngine('$: note("a3").s("sine").orbit(0).gain(.1)._scope()\n$: note("a5").s("sine").orbit(1).gain(.2)._scope()',48000,'{}');
 visuals.set_visual_capture(true);visuals.render(4096);
@@ -45,3 +47,17 @@ assert(foxEvents.some(e=>e.lane==='#0'&&e.ui_visuals==='1'));
 assert(foxEvents.some(e=>e.lane==='#1'&&e.ui_visuals==='0'));
 foxes.free();
 console.log(JSON.stringify({demos:reports,installedPcm:true,scoreEffects:true,runawayJavascriptRefused:true},null,2));
+
+// Tempo bends keep the existing graph, frame counter, samples and musical phase.
+const tempoEngine=new JavaScriptEngine('setcpm(120/4); $: note("c4 e4 g4 b4").s("sine").gain(.1)',48000,'{}');
+for(let i=0;i<48;i++)tempoEngine.render(4096);
+const beforeFrame=tempoEngine.frame(),beforeCycle=beforeFrame/48000*.5;
+assert(Math.abs(tempoEngine.set_tempo(.75)-beforeCycle)<1e-9);assert.equal(tempoEngine.frame(),beforeFrame);
+assert.equal(JSON.parse(tempoEngine.metadata_json()).cps,.75);
+let afterPeak=0,afterEvents=[];
+for(let i=0;i<24;i++){for(const sample of tempoEngine.render(4096))afterPeak=Math.max(afterPeak,Math.abs(sample));afterEvents.push(...JSON.parse(tempoEngine.events_json()));}
+assert(afterPeak>.001);assert(afterEvents.length>0);assert(afterEvents.every(e=>e.cycle>=Math.floor(beforeCycle)));
+const nextCycle=beforeCycle+24*4096/48000*.75;
+assert(Math.abs(tempoEngine.set_tempo(.4)-nextCycle)<1e-8);
+assert.throws(()=>tempoEngine.set_tempo(0));tempoEngine.free();
+console.log('PASS: real WASM tempo changes preserve frames, musical phase and ongoing PCM');

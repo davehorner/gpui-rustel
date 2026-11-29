@@ -1,3 +1,4 @@
+mod score_tempo;
 mod source_identity;
 mod app;
 #[cfg(not(target_arch = "wasm32"))]

@@ -111,7 +111,7 @@ struct Overrides {
 #[wasm_bindgen]
 pub struct JavaScriptEngine {
     capture_visuals: bool,
-    start_cycle: f64,
+    cycle_origin: f64,
     visual_mask: u64,
     orbit_gains: [f32; rustel_engine::audio::MAX_ORBITS],
     visual_history: BTreeMap<u8, Vec<f32>>,
@@ -206,7 +206,7 @@ impl JavaScriptEngine {
             scheduler,
             backend,
             capture_visuals: false,
-            start_cycle,
+            cycle_origin: start_cycle,
             visual_mask: 0,
             orbit_gains: [1.0; rustel_engine::audio::MAX_ORBITS],
             visual_history: BTreeMap::new(),
@@ -327,7 +327,7 @@ impl JavaScriptEngine {
         }
         let now = self.frame as f64 / self.sample_rate as f64;
         let through = (self.frame + frames as u64) as f64 / self.sample_rate as f64;
-        self.runtime.set_cycle_time(self.start_cycle+now * self.cps);
+        self.runtime.set_cycle_time(self.cycle_origin+now * self.cps);
         self.runtime.set_cps(self.cps);
         let status = self
             .runtime
@@ -358,7 +358,7 @@ impl JavaScriptEngine {
                     .ok_or("Invalid event controls")?,
             )
             .map_err(|e| e.to_string())?;
-            let target_time=if self.start_cycle>0. {event.target_time.max(now)}else{event.target_time};
+            let target_time=event.target_time.max(now);
             let duration=event.duration.to_f64()/self.cps-(target_time-event.target_time);
             if duration<=0. {continue;}
             let mut onset = match voice::resolve_hap_value(
@@ -432,6 +432,20 @@ impl JavaScriptEngine {
         }
         self.frame += frames as u64;
         Ok(pcm)
+    }
+    /// Bend the existing clock at the render frontier without rebuilding voices or samples.
+    pub fn set_tempo(&mut self, cps: f64) -> Result<f64, String> {
+        if !cps.is_finite() || !(0.001..=100.).contains(&cps) {return Err("Invalid tempo".into());}
+        let now=self.frame as f64/self.sample_rate as f64;
+        let cycle=self.cycle_origin+now*self.cps;
+        self.scheduler.retime(now,cps,cycle);
+        self.scheduler.requery_active_from(now,now).ok_or("Could not retime active score")?;
+        self.cycle_origin=cycle-now*cps;
+        self.cps=cps;
+        self.runtime.set_cps(cps);
+        self.metadata["cps"]=json!(cps);
+        self.traces.clear();
+        Ok(cycle)
     }
     pub fn set_slider(&mut self, id: &str, value: f64) -> Result<bool, String> {
         self.runtime.set_slider_value(id, value)

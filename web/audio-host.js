@@ -1,10 +1,25 @@
+// Keep source highlights attached to the unchanged code after transport-only edits.
+export function tempoContextMap(before,after){
+  if(before===after)return range=>range;
+  const encoder=new TextEncoder(),a=encoder.encode(before),b=encoder.encode(after);
+  let prefix=0,suffix=0;while(prefix<Math.min(a.length,b.length)&&a[prefix]===b[prefix])prefix++;
+  while(suffix<Math.min(a.length,b.length)-prefix&&a[a.length-1-suffix]===b[b.length-1-suffix])suffix++;
+  const lines=text=>{let offset=0;return text.split(/(?<=\n)/).map(text=>{const row={text,from:offset,to:offset+encoder.encode(text).length};offset=row.to;return row;});};
+  const oldLines=lines(before),newLines=lines(after),matches=[];let cursor=0;
+  for(const row of oldLines){const at=newLines.findIndex((line,i)=>i>=cursor&&line.text===row.text);if(at>=0){matches.push({...row,shift:newLines[at].from-row.from});cursor=at+1;}}
+  return ([from,to])=>{
+    if(to<=prefix)return [from,to];
+    if(from>=a.length-suffix)return [from+b.length-a.length,to+b.length-a.length];
+    const row=matches.find(line=>line.from<=from&&line.to>=to);return row?[from+row.shift,to+row.shift]:null;
+  };
+}
 // Browser-owned Rustel: real Rust/WASM scheduling and DSP, never a JS oscillator fallback.
 export class LocalAudioHost {
   constructor(viewer,options={}){
     this.sharedOutput=options.context!=null;this.context=options.context;this.destination=options.destination;this.listenCommands=options.listenCommands!==false;this.publishClock=options.publishClock===true;
     this.demos={};
     this.consoleMessages=[];this.consoleListeners=new Set();
-    this.viewer=viewer;this.session=`browser-${crypto.randomUUID()}`;this.generation=0;this.loadSequence=0;this.progress=null;this.frame=0;this.playing=false;this.events=[];this.sequence=0;this.error=null;this.starting=false;this.sampleRate=48000;this.loading=null;this.volume=0.25;this.transportRequests=new Map();this.transportEpoch=0;this.audioInit=null;this.initializingAudio=false;
+    this.viewer=viewer;this.session=`browser-${crypto.randomUUID()}`;this.generation=0;this.loadSequence=0;this.progress=null;this.frame=0;this.playing=false;this.events=[];this.sequence=0;this.error=null;this.starting=false;this.sampleRate=48000;this.loading=null;this.volume=0.25;this.transportRequests=new Map();this.tempoRequests=new Map();this.tempoSegments=[];this.transportEpoch=0;this.audioInit=null;this.initializingAudio=false;
     this.assetVersion=new URL(import.meta.url).searchParams.get('v')||'dev';
     const workerUrl=new URL('./audio-worker.js',import.meta.url);workerUrl.searchParams.set('v',this.assetVersion);
     this.worker=new Worker(workerUrl,{type:'module'});
@@ -29,7 +44,8 @@ export class LocalAudioHost {
       const url=new URL(entry.url,location.href).href,response=await fetch(url);if(!response.ok)throw Error(`Could not load ${entry.name}`);
       const bytes=await response.arrayBuffer(),digest=await crypto.subtle.digest('SHA-256',bytes);
       const hash=Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('');if(hash!==entry.sha256)throw Error(`Demo source changed: ${entry.name}`);
-      this.demos[entry.name]={format:'javascript',source:new TextDecoder().decode(bytes),url,overrides:{}};
+      this.demos[entry.name]={format:'javascript',source:new TextDecoder().decode(bytes),url,overrides:{},catalogueHash:entry.sha256};
+      try{const saved=JSON.parse(localStorage.getItem(`rustel-tempo-score:${url}`)||'null');if(saved?.catalogueHash===entry.sha256&&typeof saved.source==='string')Object.assign(this.demos[entry.name],{source:saved.source,overrides:{tempo:saved.tempo,cps:saved.tempo.bpm*saved.tempo.bottom/(240*saved.tempo.top)}});}catch{}
     }
     this.demo=new URLSearchParams(location.search).has('mini')?Object.keys(this.demos)[0]:'Bachata bruma de canela.strudel';
     this.timer=setInterval(()=>this.publish(),66);
@@ -41,6 +57,13 @@ export class LocalAudioHost {
   response(request,accepted,message=''){if(request)this.message('music/response',{request,accepted,message});}
   failure(message){this.error=String(message);this.playing=false;this.node?.port.postMessage({kind:'play',playing:false});this.message('music/status',`Browser audio error: ${message}`);this.cancelLoad(message);this.workerFailure?.(Error(message));}
   async receive(data){
+    if(data.kind==='tempo-result'){
+      const pending=this.tempoRequests.get(data.request);if(!pending)return;
+      clearTimeout(pending.timer);this.tempoRequests.delete(data.request);
+      if(data.error||data.generation!==this.generation)pending.reject(Error(data.error||'Stale tempo acknowledgement'));
+      else pending.resolve(data);return;
+    }
+
     if(data.kind==='log'&&data.generation===this.generation)this.log(data.message);
     if(data.kind==='error'||data.kind==='asset-error')this.log(data.message,'error');
     if(data.kind==='loaded')this.log('Loaded '+(this.loading?.demo||'score'));
@@ -57,11 +80,11 @@ export class LocalAudioHost {
       }catch(error){this.worker.postMessage({kind:'decoded',request:data.request,error:String(error)});}return;
     }
     if(data.kind==='loaded'&&this.loading?.generation===data.generation){
-      const load=this.loading;clearTimeout(load.timer);this.loading=null;this.progress=null;this.generation=data.generation;this.score=load.score;this.demo=load.demo;this.frame=0;this.events=[];this.visuals=[];this.stereo=null;this.error=null;this.metadata=data.metadata;this.preparedSampleRate=load.sampleRate;this.preloadedForAudio=!this.node;
+      const load=this.loading;clearTimeout(load.timer);this.loading=null;this.progress=null;this.generation=data.generation;this.score=load.score;this.demo=load.demo;this.frame=0;this.events=[];this.visuals=[];this.stereo=null;this.error=null;this.metadata=data.metadata;this.graphSource=load.score.source||'';this.mapTempoContext=range=>range;this.tempoSegments=[{frame:0,cycle:load.score.overrides?.start_cycle||0,cps:data.metadata?.cps||load.score.bpm*load.score.bottom/(240*load.score.top)}];this.preparedSampleRate=load.sampleRate;this.preloadedForAudio=!this.node;
       this.node?.port.postMessage({kind:'reset',generation:this.generation});this.node?.port.postMessage({kind:'play',playing:this.playing});
       this.publish();load.resolve();
     }
-    if(data.kind==='events'&&data.generation===this.generation){this.visuals=data.visuals||[];this.events.push(...data.events);if(this.events.length>2048)this.events.splice(0,this.events.length-2048);}
+    if(data.kind==='events'&&data.generation===this.generation){this.visuals=data.visuals||[];this.events.push(...data.events.map(event=>({...event,context:(event.context||[]).map(this.mapTempoContext||((range)=>range)).filter(Boolean)})));if(this.events.length>2048)this.events.splice(0,this.events.length-2048);}
     if(data.kind==='error'&&data.generation!==this.generation&&data.generation!==this.loading?.generation)return;
     if(data.kind==='error'){if(this.loading?.generation===data.generation){const load=this.loading;clearTimeout(load.timer);this.loading=null;this.progress=null;load.reject(Error(data.message));}else this.failure(data.message);}
   }
@@ -128,6 +151,26 @@ export class LocalAudioHost {
       this.transportRequests.set(request,{resolve,reject,timer});this.node.port.postMessage({kind:'play',playing,request,atFrame:atTime==null?undefined:Math.round(atTime*this.sampleRate)});
     });
   }
+  cpsAtFrame(frame=this.frame){return (this.tempoSegments.findLast(s=>s.frame<=frame)||this.tempoSegments[0])?.cps||this.metadata?.cps||.5;}
+  cycleAtFrame(frame=this.frame){
+    const segment=this.tempoSegments.findLast(s=>s.frame<=frame)||this.tempoSegments[0];
+    return segment?segment.cycle+(frame-segment.frame)/this.sampleRate*segment.cps:frame/this.sampleRate*(this.metadata?.cps||.5);
+  }
+  async retime(score,cps){
+    const request=crypto.randomUUID();
+    const result=await new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>{this.tempoRequests.delete(request);reject(Error('Tempo acknowledgement timed out'));},5000);
+      this.tempoRequests.set(request,{resolve,reject,timer});
+      this.worker.postMessage({kind:'tempo',request,generation:this.generation,cps});
+    });
+    this.tempoSegments.push({frame:result.frame,cycle:result.cycle,cps});
+    // Past segments are useful only until playback consumes the buffered frontier.
+    while(this.tempoSegments.length>1&&this.tempoSegments[1].frame<=this.frame)this.tempoSegments.shift();
+    const previousMap=tempoContextMap(this.score.source||'',score.source||'');
+    this.events=this.events.map(event=>({...event,context:(event.context||[]).map(previousMap).filter(Boolean)}));
+    this.mapTempoContext=tempoContextMap(this.graphSource||'',score.source||'');
+    this.score=score;if(this.metadata)this.metadata.cps=cps;
+  }
   async command(command){
     if(command.session!==this.session||command.generation!==this.generation)throw Error('Stale browser score generation');
     const action=command.transport?.action;
@@ -143,7 +186,7 @@ export class LocalAudioHost {
       await this.load(structuredClone(this.demos[command.demo]),command.demo);
     }else{
       const score=structuredClone(this.score);
-      if(command.tempo){if(score.format==='javascript'){score.overrides.tempo=command.tempo;score.overrides.cps=command.tempo.bpm*command.tempo.bottom/(240*command.tempo.top);}else Object.assign(score,{bpm:command.tempo.bpm,top:command.tempo.top,bottom:command.tempo.bottom});}
+      if(command.tempo){if(score.format==='javascript'){score.overrides.tempo=command.tempo;score.overrides.cps=command.tempo.bpm*command.tempo.bottom/(240*command.tempo.top);if(typeof command.source_update==='string')score.source=command.source_update;}else Object.assign(score,{bpm:command.tempo.bpm,top:command.tempo.top,bottom:command.tempo.bottom});}
       else{
         const index=Number(command.lane?.replace(/^#/,''));
         const lanes=score.format==='javascript'?this.metadata.lanes:score.lanes;
@@ -152,7 +195,12 @@ export class LocalAudioHost {
         else if(command.solo!=null)score.solo=command.solo?index:null;
         else score.lanes[index].transpose=command.semitones;
       }
-      await this.load(score,this.demo);
+      if(command.tempo)await this.retime(score,command.tempo.bpm*command.tempo.bottom/(240*command.tempo.top));
+      else await this.load(score,this.demo);
+      if(command.tempo&&score.format==='javascript'&&typeof command.source_update==='string'){
+        if(this.demos[this.demo])this.demos[this.demo]={...this.demos[this.demo],source:score.source,overrides:score.overrides};
+        try{localStorage.setItem(`rustel-tempo-score:${score.url}`,JSON.stringify({catalogueHash:score.catalogueHash,source:score.source,tempo:command.tempo}));}catch(error){this.log(`Could not save browser tempo: ${error}`,'error');}
+      }
     }
     this.publish();this.response(command.request,true);
   }
@@ -163,7 +211,7 @@ export class LocalAudioHost {
       this.message('music/status',this.error?`Browser audio error: ${this.error} · press Play to retry`:this.progress||'Preparing score and samples…');return;
     }
     const javascript=this.score.format==='javascript',meta=this.metadata;
-    const cps=javascript?meta.cps:this.score.bpm*this.score.bottom/(240*this.score.top),cycle=this.frame/this.sampleRate*cps+(this.score.overrides?.start_cycle||0);
+    const cps=this.cpsAtFrame(),cycle=this.cycleAtFrame();
     this.events=this.events.filter(event=>event.cycle+event.duration>=cycle-2);
     const tempo=javascript?(this.score.overrides.tempo||{bpm:cps*240,top:4,bottom:4}):{bpm:this.score.bpm,top:this.score.top,bottom:this.score.bottom};
     const solo=javascript?this.score.overrides.solo:this.score.solo;
@@ -179,5 +227,5 @@ export class LocalAudioHost {
       this.message('music/audio',{version:1,session:this.session,generation:this.generation,sequence:++this.sequence,stream_id:1,epoch:this.generation,end_frame:this.frame,sample_rate:this.sampleRate,device_time:this.frame/this.sampleRate,scope:Array.from(scope),spectrum:Array.from(spectrum,v=>Number.isFinite(v)?v:-120),sides:Array.from(this.stereo.left,(left,i)=>[left,this.stereo.right[i]])});
     }
   }
-  close(){this.transportEpoch++;clearInterval(this.timer);window.removeEventListener('rustel-command',this.onCommand);this.worker.terminate();this.node?.disconnect();if(!this.sharedOutput)this.context?.close();}
+  close(){for(const request of this.tempoRequests.values()){clearTimeout(request.timer);request.reject(Error('Audio host closed'));}this.tempoRequests.clear();this.transportEpoch++;clearInterval(this.timer);window.removeEventListener('rustel-command',this.onCommand);this.worker.terminate();this.node?.disconnect();if(!this.sharedOutput)this.context?.close();}
 }

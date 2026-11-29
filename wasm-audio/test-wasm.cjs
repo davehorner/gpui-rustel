@@ -33,3 +33,11 @@ for(const [demo,score] of Object.entries(profiles)){
   reports.push({demo,renderedFrames:rendered,playedFrames:player.frame,peak,underrunBlocks:player.underruns,pauseVerified:true,staleGenerationRejected:true});engine.free();
 }
 console.log(JSON.stringify(reports,null,2));
+
+const tempoScore={bpm:120,top:4,bottom:4,lanes:[{label:'test',notes:'c4 e4 g4 b4',sound:'sine',gain:.1,pan:0,transpose:0}]};
+const tempoEngine=new BrowserEngine(JSON.stringify(tempoScore),48000);
+for(let i=0;i<24;i++)tempoEngine.render(4096);
+const oldFrame=tempoEngine.frame(),oldCycle=oldFrame/48000*.5;
+assert(Math.abs(tempoEngine.set_tempo(.75)-oldCycle)<1e-9);assert.equal(tempoEngine.frame(),oldFrame);assert.equal(tempoEngine.cps(),.75);
+assert(tempoEngine.render(4096).some(v=>Math.abs(v)>.001));tempoEngine.free();
+console.log('PASS: mini engine tempo bend preserves its frame and produces PCM');

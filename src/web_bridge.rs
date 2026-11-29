@@ -128,6 +128,7 @@ pub fn receive_local(topic: &str, text: &str) {
         };
         let mut state = shared.lock().unwrap();
         match topic {
+            "music/dj-view" => {if text.len()<=256*1024 {if let Ok(view)=serde_json::from_str::<crate::app::dj_view::ViewState>(text){state.dj_view=Some(view);}}}
             "music/dj-stage" => {
                 if text.len()>2*1024*1024{return;}
                 if let Ok(packet)=serde_json::from_str::<serde_json::Value>(text){
@@ -281,7 +282,7 @@ impl Bridge {
             state.feedback = "Applying…".into();
             drop(state);
             let result = (|| {
-                let text = serde_json::to_string(&command).map_err(|e| e.to_string())?;
+                let text = crate::score_tempo::encode_browser_command(&command).map_err(|e| e.to_string())?;
                 let init = web_sys::CustomEventInit::new();
                 init.set_detail(&wasm_bindgen::JsValue::from_str(&text));
                 let event = web_sys::CustomEvent::new_with_event_init_dict("rustel-command", &init)

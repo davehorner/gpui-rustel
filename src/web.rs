@@ -151,3 +151,10 @@ pub fn dj_stage(json:&str){
 }
 
 pub fn open_studio(){if let Some(window)=web_sys::window(){if let Ok(event)=web_sys::CustomEvent::new("rustel-studio-open"){let _=window.dispatch_event(&event);}}}
+
+pub(crate) fn dj_action(action:&crate::app::dj_view::Action) {
+ if let Some(window)=web_sys::window() && let Ok(json)=serde_json::to_string(action) {
+  let init=web_sys::CustomEventInit::new();init.set_detail(&JsValue::from_str(&json));
+  if let Ok(event)=web_sys::CustomEvent::new_with_event_init_dict("rustel-dj-command",&init){let _=window.dispatch_event(&event);}
+ }
+}
