@@ -1,6 +1,6 @@
 # Rustel Studio in the browser
 
-`?studio` loads the actual upstream Studio application in WebAssembly. Its editor and 2D visuals run without GPUI, Nightshade, WebGPU, a server, or a remote terminal. An explicit `_foxy({mode: "3d"})` or `_all_foxy({mode: "3d"})` lazily loads one audio-free GPUI/Nightshade viewer, sharing Studio's runtime snapshots. The default `_foxy()` and `_all_foxy()` draw light 2D fox tracks.
+`?studio` loads the actual upstream Studio application in WebAssembly. Its editor and 2D visuals run without GPUI, Nightshade, WebGPU, a server, or a remote terminal. An explicit `_foxy({mode: "3d"})` or `_all_foxy({mode: "3d"})` lazily loads one audio-free offscreen Nightshade renderer, sharing Studio's runtime snapshots. Each visible 3D widget has its own camera and canvas; the renderer services them in a fair queue with one GPU frame in flight. Only visible outputs are retained, and no renderer/device is created per widget. The default `_foxy()` and `_all_foxy()` draw light 2D fox tracks. Global views use no audio tap; the layout budget is 1,024 widgets while per-pattern audio tags remain limited to 64. More simultaneously visible 3D views share the frame budget.
 
 The source is Rustel `79fd1fb3fd64c0a637f475ad24de675fd5b2ac59`. `BrowserStudio` calls the original `App` input handler and `paint_into`; Ratatui cells, colors and cursor are painted on Canvas2D. The test-only Studio harness is not enabled. The original editor, menus, scenes, selection, undo, syntax, inline widgets and settings remain Rust code.
 

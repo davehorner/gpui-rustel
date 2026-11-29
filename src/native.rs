@@ -10,7 +10,15 @@ pub fn run() {
     let mut silent = false;
     let mut agent_port = Some(9620u16);
     let mut no_agent = false;
-    let mut backend = gpui_nightshade::presentation::BackendPreference::Auto;
+    // Studio can render another Nightshade scene while the main stage is hidden.
+    // Keep Windows presentation off the Vulkan/D3D11 external-memory path: a
+    // shared-fence device reset otherwise leaves the retained stage unusable.
+    // --presentation remains an explicit opt-in for testing shared textures.
+    let mut backend = if cfg!(target_os = "windows") {
+        gpui_nightshade::presentation::BackendPreference::Readback
+    } else {
+        gpui_nightshade::presentation::BackendPreference::Auto
+    };
     for arg in std::env::args().skip(1) {
         if let Some(value) = arg.strip_prefix("--hub=") {
             hub = value.to_owned();

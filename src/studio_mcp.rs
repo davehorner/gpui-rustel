@@ -65,6 +65,18 @@ pub fn tools() -> Vec<Value> {
         }
         result.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}}));
     }
+    for (name,description,fields,required) in [
+        ("dj_validate_score","Validate an ordinary Strudel score through the DJ adapter without playing it. Returns detected length and runtime diagnostics.",json!({"title":{"type":"string"},"source":{"type":"string"}}),vec!["title","source"]),
+        ("dj_import_score","Import and append an ordinary Strudel score; use its duration comment/arrangement estimate or explicit bars override.",json!({"expected_revision":{"type":"integer"},"title":{"type":"string"},"source":{"type":"string"},"bars":{"type":"integer"}}),vec!["expected_revision","title","source"]),
+        ("dj_select_scene","Select a score scene for editing without changing playback. Use execute_studio_draft to apply an on-air edit or crossfade into the selected scene.",json!({"track":{"type":"integer"}}),vec!["track"]),
+        ("dj_select_deck","Select A or B as the Studio editing target. Keeps a separate draft for each deck; does not change playback.",json!({"deck":{"type":"string","enum":["A","B"]}}),vec!["deck"]),
+        ("dj_state","Read DJ queue, A/B deck gains, current/next song and transition timing.",json!({}),vec![]),
+        ("dj_queue","Edit the DJ queue using catalogue indices and explicit bar lengths. During playback, keep the protected prefix unchanged; wait for dj_state.updating=false to confirm installation.",json!({"expected_revision":{"type":"integer"},"queue":{"type":"array"},"overlap_bars":{"type":"integer"}}),vec!["expected_revision","queue","overlap_bars"]),
+        ("dj_start","Submit the prepared DJ queue to the existing runtime and open DJ mode. Read dj_state for runtime acknowledgement.",json!({"session":{"type":"string"},"generation":{"type":"integer"}}),vec!["session","generation"]),
+        ("dj_stop","Stop the DJ set and release the deck buses.",json!({"session":{"type":"string"},"generation":{"type":"integer"}}),vec!["session","generation"]),
+        ("dj_crossfader","Move the live equal-power crossfader from A=0 to B=1; selects Manual and cues the next intro if necessary.",json!({"session":{"type":"string"},"generation":{"type":"integer"},"position":{"type":"number"}}),vec!["session","generation","position"]),
+        ("dj_mix_next","Cue the outgoing outro and next intro now, then auto-crossfade without restarting the audio process.",json!({"session":{"type":"string"},"generation":{"type":"integer"}}),vec!["session","generation"]),
+    ] { result.push(json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":fields,"required":required,"additionalProperties":false}})); }
     result
 }
 fn check(name: &str, args: &Value) -> Result<(), String> {
@@ -129,6 +141,11 @@ pub fn call(shared: &Shared, name: &str, args: Value) -> Result<Value, String> {
             return Err("Studio request timed out; outcome unknown if execution already began. Read the draft and music state before retrying.".into());
         }
     };
+    if name=="dj_validate_score" {
+        let validator=shared.lock().map_err(|_|"Music state unavailable")?.studio_validator.clone().ok_or("Validation requires an owned runtime")?;
+        let report=validator.validate(captured["source"].as_str().ok_or("Missing score source")?)?;
+        return Ok(json!({"valid":report["valid"],"diagnostics":report["diagnostics"],"message":report["message"],"detected_bars":captured["detected_bars"],"length_source":captured["length_source"],"playback_changed":false}));
+    }
     if name != "validate_studio_draft" {
         return Ok(captured);
     }

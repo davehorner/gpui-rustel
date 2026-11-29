@@ -90,3 +90,52 @@ pub fn foxy_visible(visible: bool) {
 pub fn local_message(topic: &str, json: &str) {
     crate::bridge::receive_local(topic, json);
 }
+
+/// An audio-free offscreen stage. All Studio cameras share this single owner.
+#[wasm_bindgen]
+pub struct FoxyRenderer(crate::foxy_views::Renderer);
+
+#[wasm_bindgen]
+pub async fn create_foxy_renderer() -> Result<FoxyRenderer, JsValue> {
+    let _ = console_log::init_with_level(log::Level::Info);
+    crate::foxy_views::Renderer::new(
+        crate::foxy_views::Renderer::isolated_state(),
+        Visual::default(),
+    )
+    .await
+    .map(FoxyRenderer)
+    .map_err(|e| JsValue::from_str(&e))
+}
+#[wasm_bindgen]
+impl FoxyRenderer {
+    pub fn snapshot(&mut self, json: &str) -> Result<(), JsValue> {
+        self.0.snapshot(json).map_err(|e| JsValue::from_str(&e))
+    }
+    pub fn start(&mut self, json: &str) -> Result<(), JsValue> {
+        let view = serde_json::from_str(json)
+            .map_err(|e| JsValue::from_str(&format!("Invalid Foxy request: {e}")))?;
+        self.0.start(view).map_err(|e| JsValue::from_str(&e))
+    }
+    pub fn take(&mut self) -> Result<JsValue, JsValue> {
+        let Some(frame) = self.0.take().map_err(|e| JsValue::from_str(&e))? else {
+            return Ok(JsValue::NULL);
+        };
+        let result = js_sys::Object::new();
+        for (key, value) in [
+            ("id", JsValue::from_str(&frame.id)),
+            ("width", JsValue::from_f64(frame.width.into())),
+            (
+                "height",
+                JsValue::from_f64(frame.height.into()),
+            ),
+            ("fit", JsValue::from_f64(frame.fit.into())),
+            (
+                "pixels",
+                js_sys::Uint8Array::from(frame.rgba.as_slice()).into(),
+            ),
+        ] {
+            js_sys::Reflect::set(&result, &JsValue::from_str(key), &value)?;
+        }
+        Ok(result.into())
+    }
+}

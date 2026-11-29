@@ -309,8 +309,13 @@ impl Bridge {
 }
 pub fn command() -> Command {
     Command {
+        studio_direct: false,
+        dj_seek: None,
+        dj_mix: None,
+        master_gain: None,
         demo: None,
         tempo: None,
+        deck_plan: None, source_refresh: None,
         source_update: None,
         transport: None,
         request: String::new(),

@@ -312,6 +312,10 @@ impl Adapter {
                 if command.solo.is_none()
                     && command.transport.is_none()
                     && command.tempo.is_none()
+                    && command.master_gain.is_none()
+                    && command.dj_mix.is_none()
+                    && command.dj_seek.is_none()
+                    && command.source_refresh.is_none()
                     && let Some(lane) = self
                         .snapshot
                         .lanes
@@ -343,13 +347,25 @@ impl Adapter {
             return Err("too many pending controls".into());
         }
         let mut body = json!({"version":1,"request":c.request});
+        if c.source_refresh.is_some() {return Err("Watched source updates require the owned host".into());}
         if c.source_update.is_some() {
             return Err("Source rewriting is not supported by the upstream adapter".into());
         }
         if c.demo.is_some() {
             return Err("Demo switching is not yet supported by the upstream adapter".into());
         }
-        if let Some(t) = &c.transport {
+        if let Some(cycle)=c.dj_seek {
+            body["kind"]=json!("dj_seek");body["cycle"]=json!(cycle);
+            body["generation"]=json!(self.native_generation);body["source_revision"]=json!(self.revision);
+        } else if let Some(gains) = c.dj_mix {
+            body["kind"] = json!("dj_mix");body["gains"] = json!(gains);
+            body["generation"] = json!(self.native_generation);body["source_revision"] = json!(self.revision);
+        } else if let Some(gain) = c.master_gain {
+            body["kind"] = json!("master_gain");
+            body["gain"] = json!(gain);
+            body["generation"] = json!(self.native_generation);
+            body["source_revision"] = json!(self.revision);
+        } else if let Some(t) = &c.transport {
             match t {
                 TransportCommand::Play => {
                     body["kind"] = json!("transport");

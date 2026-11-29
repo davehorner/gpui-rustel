@@ -1,0 +1,29 @@
+// BACHATA SEDA DE MEDIANOCHE
+// Original 128 BPM practice arrangement, D minor, 96 bars / 3:00.
+// Form: 8 intro + 16 verse + 16 chorus + 8 bridge + 16 solo + 24 chorus + 8 outro.
+setcpm(128/4)
+samples({
+  djHand:['east/001_ohkawa_mute.wav','east/002_ohkawa_open.wav'],
+  djHat:['hh/000_hh3closedhh.wav','hh/007_hh3openhh.wav'],
+  djKick:['bd/BT0A0A7.wav'],
+  djWood:['east/000_nipon_wood_block.wav']
+}, 'https://strudel.b-cdn.net/Dirt-Samples/')
+const seda=(()=>{
+  const bajo=note("<[d2 ~ a2 d2 ~ d2 f2 ~] [a2 ~ f2 a2 ~ a2 c3 ~] [f2 ~ c3 f2 ~ f2 d2 ~] [c3 ~ d2 c3 ~ c3 a2 ~]>").s("sine").gain(0.22).attack(.004).release(.12).lpf(950)
+  const compas=note("<[d4,f4,a4,e4] [f4,a4,e4,d4] [a4,e4,d4,f4] [e4,d4,f4,a4]>").s("triangle").struct("x ~ x x ~ x ~ [x x]").gain(.065).attack(.003).decay(.12).sustain(.05).release(.08).pan(0.25)
+  const voz=note("<[a5 f5 e5 d5 a4 c5 d5 ~] [e5 d5 a4 c5 d5 ~ a5 f5] [~ d5 c5 a4 d5 e5 f5 a5] [a4 c5 d5 ~ a5 f5 e5 d5]>").s("triangle").gain(.09).attack(.008).decay(.18).sustain(.12).release(.16).pan(-0.25).room(.12)
+  const eco=note("<[a5 f5 e5 d5 a4 c5 d5 ~] [e5 d5 a4 c5 d5 ~ a5 f5] [~ d5 c5 a4 d5 e5 f5 a5] [a4 c5 d5 ~ a5 f5 e5 d5]>").slow(2).s("sine").struct("~ ~ x ~ ~ x ~ x").gain(.045).release(.2).pan(0.25)
+  const guira=s("djHat:0*8").gain(".055 .023 .075 .028 .05 .026 .09 .03").hpf(5300).pan(-.25)
+  const manos=s("djHand:0 ~ djHand:1 djHand:0 ~ djHand:1 [djHand:0 djHand:1] ~").gain(0.09).speed(0.85).pan(.2)
+  const clave=s("<[djWood ~ ~ djWood ~ ~ djWood ~] [~ ~ djWood ~ djWood ~ ~ ~]>").gain(.065).speed(0.80)
+  const golpe=s("djKick ~ ~ ~ ~ ~ djKick ~").gain(.075)
+  const base=stack(bajo,compas,guira,manos,golpe)
+  const entrada=stack(compas,guira)
+  const verso=stack(base,voz)
+  const coro=stack(base,voz,eco,clave)
+  const puente=stack(bajo,compas,manos,eco)
+  const solo=stack(base,voz.fast(2).gain(.065),eco)
+  const salida=stack(bajo,compas,guira,manos)
+  return arrange([8,entrada],[16,verso],[16,coro],[8,puente],[16,solo],[24,coro],[8,salida])
+})()
+$: seda

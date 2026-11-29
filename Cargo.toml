@@ -16,6 +16,7 @@ web-time = "1"
 music-link = { path = "vendor/music-link" }
 hearsay = { git = "https://github.com/matthewjberger/hearsay", rev = "033cf8ba3ef87614f45ac397d5cb940898433a5d" }
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 rustel-ui-adapter = { path = "upstream-adapter" }
 
 
@@ -38,6 +39,10 @@ oxc_span = "0.144.0"
 oxc_semantic = "0.144.0"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+image = { version = "0.25", default-features = false }
+rustel-runtime = { path = ".build-sources/rustel-browser-engine/crates/runtime", default-features = false, features = ["extensions", "device-audio"] }
+rustel-audio = { path = ".build-sources/rustel-browser-engine/crates/audio", features = ["device-audio"] }
+cpal = "=0.18.2"
 rustel-studio = { path = ".build-sources/rustel-browser-engine/crates/studio", default-features = false, features = ["external-host"] }
 crossterm = "0.29"
 ratatui = { version = "0.30", default-features = false }
@@ -45,9 +50,10 @@ pollster = "0.4"
 tokio = { version = "1", features = ["rt", "time", "sync", "macros", "net"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen-futures = "0.4"
 wasm-bindgen = "0.2"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "Event", "Window", "Location", "CustomEvent", "CustomEventInit", "EventTarget"] }
+web-sys = { version = "0.3", features = ["WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "Event", "Window", "Location", "CustomEvent", "CustomEventInit", "EventTarget", "Storage"] }
 console_error_panic_hook = "0.1"
 console_log = "1"
 log = "0.4"

@@ -245,6 +245,17 @@ impl ScoreValidator {
         Ok(report)
     }
 }
+/// Replace only our private watched DJ file. Original/demo files are never modified.
+fn replace_watched_dj(config:&Config,text:&str)->Result<(),String>{
+    if !config.score.file_name().and_then(|s|s.to_str()).is_some_and(|s|s.starts_with(".rustel-editor-"))
+        || !source(&config.score).map_err(|e|e.to_string())?.starts_with("// GPUI_DJ_LIVE_V1\n")
+        || !text.starts_with("// GPUI_DJ_LIVE_V1\n") {return Err("Live updates require the private owned DJ score".into());}
+    use std::sync::atomic::AtomicU64;
+    static SERIAL:AtomicU64=AtomicU64::new(0);
+    let temp=config.score.with_extension(format!("refresh-{}.tmp",SERIAL.fetch_add(1,Ordering::Relaxed)));
+    let result=std::fs::write(&temp,text).and_then(|_|std::fs::rename(&temp,&config.score)).map_err(|e|e.to_string());
+    if result.is_err(){let _=std::fs::remove_file(temp);}result
+}
 fn adapter(
     config: &Config,
     session: &str,
@@ -266,6 +277,7 @@ fn adapter(
 }
 enum Request {
     Control(Box<Command>),
+    PreparedRefresh(Box<Command>, Result<serde_json::Value,String>),
     Restart,
     CatalogueChanged,
 }
@@ -381,11 +393,13 @@ impl Hosted {
             busy: Arc::new(AtomicBool::new(false)),
         };
         let validation_config = validator.config.clone();
+        let refresh_validator=validator.clone();
         let (requests, rx) = mpsc::sync_channel(64);
         let (tx, events) = mpsc::sync_channel(64);
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let watcher_requests = requests.clone();
+        let refresh_requests=requests.clone();
         let thread = thread::Builder::new()
             .name("rustel-supervisor".into())
             .spawn(move || {
@@ -411,6 +425,8 @@ impl Hosted {
                 let mut epoch=1;
                 let mut adapter=adapter(&config,&session,epoch,&demos);
                 let mut pending_demo=None::<String>;
+                let mut preparing_refresh=false;
+                let mut pending_refresh=None::<(String,String,String,std::time::Instant)>;
                 let mut last_stopped=std::time::Instant::now();
                 let mut process = Some(process);
                 while !stopped.load(Ordering::Acquire) {
@@ -422,6 +438,19 @@ impl Hosted {
                             if changed||renamed {let _=tx.try_send(Output::Snapshot(Box::new(adapter.snapshot.clone())));}
                         }
                         match request {
+                            Request::PreparedRefresh(c,report)=>{
+                                preparing_refresh=false;
+                                let result=c.validate(&adapter.snapshot).map_err(str::to_owned).and_then(|()|{
+                                    let report=report?;
+                                    if report["valid"]!=true{return Err(format!("Queue rejected: {}",report["message"]));}
+                                    if process.is_none() || adapter.snapshot.transport.as_ref().is_some_and(|t|t.paused){return Err("DJ playback stopped before the queue update was ready".into());}
+                                    let text=c.source_refresh.as_ref().ok_or("Missing watched source")?;
+                                    let previous=source(&config.score).map_err(|e|e.to_string())?;
+                                    replace_watched_dj(&config,text)?;
+                                    pending_refresh=Some((c.request.clone(),text.clone(),previous,std::time::Instant::now()));Ok(())
+                                });
+                                if let Err(message)=result{let _=tx.try_send(Output::Response(Response{request:c.request.clone(),accepted:false,message}));}
+                            },
                             Request::CatalogueChanged=>{},
                             Request::Restart => {
                                 if let Some(request)=pending_demo.take() {let _=tx.try_send(Output::Response(Response {request,accepted:false,message:"Score load superseded by restart".into()}));}
@@ -445,6 +474,17 @@ impl Hosted {
                                     });
                                     if let Err(message)=result {let _=tx.try_send(Output::Response(Response {request,accepted:false,message}));}
                                     continue;
+                                }
+                                if let Some(text)=&c.source_refresh {
+                                    let result=c.validate(&adapter.snapshot).map_err(str::to_owned).and_then(|()|{
+                                        if preparing_refresh || pending_refresh.is_some(){return Err("A live queue update is already pending".into());}
+                                        let text=text.clone();let validator=refresh_validator.clone();let sender=refresh_requests.clone();let control=c.clone();
+                                        std::thread::Builder::new().name("dj-queue-preflight".into()).spawn(move||{
+                                            let report=validator.validate(&text);let _=sender.send(Request::PreparedRefresh(control,report));
+                                        }).map_err(|e|e.to_string())?;
+                                        preparing_refresh=true;Ok(())
+                                    });
+                                    if let Err(message)=result{let _=tx.try_send(Output::Response(Response{request,accepted:false,message}));}continue;
                                 }
                                 if let Some(text)=&c.source_update {
                                     let result=c.validate(&adapter.snapshot).map_err(str::to_owned).and_then(|()| {
@@ -502,6 +542,12 @@ impl Hosted {
                             }
                         }
                     }
+                    if pending_refresh.as_ref().is_some_and(|(_,_,_,at)|at.elapsed()>Duration::from_secs(4)) {
+                        let (request,_,previous,_)=pending_refresh.take().unwrap();
+                        let rollback=replace_watched_dj(&config,&previous);
+                        let message=if rollback.is_ok(){"Live queue acknowledgement timed out; previous score restored".into()}else{format!("Live queue outcome unknown; rollback failed: {rollback:?}")};
+                        let _=tx.try_send(Output::Response(Response{request,accepted:false,message}));
+                    }
                     if let Some(p) = &mut process {
                         for _ in 0..64 {
                             let record = match p.records.try_recv() {
@@ -536,6 +582,11 @@ impl Hosted {
                                                 identify_demo(snapshot,&demos);
                                                 adapter.snapshot.demo=snapshot.demo.clone();
                                             }
+                                        }
+                                        if let Output::Snapshot(snapshot)=&value
+                                            && pending_refresh.as_ref().is_some_and(|(_,text,_,_)|snapshot.source==*text) {
+                                            let (request,_,_,_)=pending_refresh.take().unwrap();
+                                            let _=tx.try_send(Output::Response(Response{request,accepted:true,message:"Live DJ queue installed on the existing clock".into()}));
                                         }
                                         if matches!(&value,Output::Snapshot(s) if s.generation>0 && !s.source.is_empty())
                                             && let Some(request)=pending_demo.take() {

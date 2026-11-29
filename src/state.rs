@@ -12,11 +12,13 @@ pub struct Received<T> {
 }
 #[derive(Default)]
 pub struct State {
+    pub dj_stage:Option<Arc<Mutex<crate::dj_stage::Stage>>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub studio_requests: std::collections::VecDeque<crate::studio_mcp::Request>,
     #[cfg(not(target_arch = "wasm32"))]
     pub studio_validator: Option<rustel_ui_adapter::ScoreValidator>,
     pub sessions: BTreeMap<String, Received<Snapshot>>,
+    pub history: BTreeMap<String, Arc<Mutex<crate::session_history::History>>>,
     pub capabilities: BTreeMap<String, rustel_ui_adapter::Capabilities>,
     pub audio: BTreeMap<String, Received<AudioFrame>>,
     pub status: String,
@@ -64,6 +66,7 @@ impl State {
                     .get(session)
                     .is_some_and(|s| s.value.generation == v.value.generation)
         });
+        self.history.retain(|id, _| self.sessions.contains_key(id));
         self.capabilities
             .retain(|id, _| self.sessions.contains_key(id));
         let before = self.pending.len();
@@ -92,10 +95,12 @@ impl State {
             for lane in &mut value.lanes {
                 if let Some(old) = previous.value.lanes.iter().find(|l| l.id == lane.id) {
                     lane.parts = old.parts.clone();
+                    if lane.source.is_empty() { lane.source = old.source.clone(); }
                 }
             }
         }
         crate::provenance::enrich(&mut value);
+        self.history.entry(value.session.clone()).or_default().lock().unwrap().record(&value);
         self.sessions.insert(
             value.session.clone(),
             Received {

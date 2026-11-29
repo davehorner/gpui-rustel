@@ -61,6 +61,9 @@ impl Studio {
     pub fn source(&self) -> String {
         self.inner.source()
     }
+    pub fn goto_source_range(&mut self, from: usize, to: usize) -> Result<(), JsValue> {
+        on_caller_stack(|| self.inner.goto_source_range(from, to)).map_err(error)
+    }
     pub fn paste(&mut self, text: &str) -> Result<(), JsValue> {
         on_caller_stack(|| self.inner.event(Event::Paste(text.to_owned()))).map_err(error)
     }
@@ -199,7 +202,7 @@ impl Studio {
             .iter()
             .map(|c| json!([c.symbol(), color(c.fg), color(c.bg), c.modifier.bits()]))
             .collect::<Vec<_>>();
-        Ok(json!({"width":buffer.area.width,"height":buffer.area.height,"cells":cells,"cursor":self.inner.cursor(),"zen":self.inner.zen(),"foxy":self.inner.host_foxy_regions()}).to_string())
+        Ok(json!({"width":buffer.area.width,"height":buffer.area.height,"cells":cells,"cursor":self.inner.cursor(),"zen":self.inner.zen(),"foxy":self.inner.host_foxy_regions(),"foxyInteractive":self.inner.host_foxy_interactive()}).to_string())
     }
 }
 fn color(value: Color) -> String {

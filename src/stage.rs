@@ -1,7 +1,7 @@
 //! One Nightshade simulation, skeletal animation and stage for desktop and WebGPU.
 use crate::{
     bridge::Shared,
-    model::{COLORS, Frame, Settings, event_color},
+    model::{COLORS, Frame, Settings},
 };
 use gpui_nightshade::{
     host::{CameraPose, ViewportHost, WgpuRenderer},
@@ -56,6 +56,7 @@ pub struct Stage {
     camera_reframe: u64,
     label_eye: glm::Vec3,
     label_forward: glm::Vec3,
+    label_pixel_ratio: f32,
 }
 impl Stage {
     #[cfg(not(target_arch = "wasm32"))]
@@ -177,6 +178,7 @@ impl Stage {
             camera_zoom_offset: glm::Vec3::zeros(),
             camera_reframe: 0,
             label_forward: glm::vec3(0., 0., -1.),
+            label_pixel_ratio: 1.,
             camera: CameraPose {
                 yaw: 0.6,
                 pitch: 0.35,
@@ -281,6 +283,7 @@ impl Stage {
             .get_mut::<AnimationPlayer>(root)
             .unwrap();
         player.playing = true;
+        player.current_clip=player.clips.iter().position(|clip|clip.name.eq_ignore_ascii_case("Run"));
         if let Some(clip) = player.current_clip.and_then(|i| player.clips.get(i)) {
             player.time = (cycle as f32 * 2.).rem_euclid(clip.duration.max(0.001));
         }
@@ -404,17 +407,26 @@ impl Stage {
             self.label_forward,
             self.host.renderer().surface_config.height,
         );
-        self.pose(entity, position, [scale; 3]);
+        self.pose(entity, position, [scale * self.label_pixel_ratio; 3]);
     }
     fn update(&mut self) {
         self.used = 0;
         self.labels_used = 0;
         let frame = Frame::read(&self.shared, &self.settings);
+        self.label_pixel_ratio = frame.visual.label_pixel_ratio;
         if self.camera_reframe != frame.visual.camera_reframe {
             self.camera_zoom_offset = glm::Vec3::zeros();
             self.camera_reframe = frame.visual.camera_reframe;
         }
         if let Some((s, cycle)) = frame.projected() {
+            let live = s;
+            let overview = frame.visual.timeline != crate::model::Timeline::Live;
+            let s = if overview { frame.recorded().map(|v| v.0).unwrap_or_else(|| live.clone()) } else { live.clone() };
+            let offset = frame.history.as_ref().map_or(0., |h| h.lock().unwrap().offset);
+            let session_cycle = offset + cycle;
+            let end = frame.history.as_ref().map_or(session_cycle, |h| h.lock().unwrap().end.max(session_cycle)).ceil().max(1.);
+            let range = frame.visual.timeline.range(end);
+            let time_x = |time: f64| if let Some((start, end)) = range { ((time - start) / (end - start) * 18. - 9.) as f32 } else { ((time - cycle) * 3. - 6.) as f32 };
             let depth = s.lanes.len().saturating_sub(1) as f32 * 1.6;
             let mut pose = self.camera;
             // Fit determines the initial view, not a minimum zoom distance.
@@ -470,23 +482,37 @@ impl Stage {
                     },
                 );
             }
+            let mut previous_song=None;
             for (i, lane) in s.lanes.iter().enumerate() {
+                let song=crate::dj_stage::song_index(&lane.id);
+                let group=song.and_then(|song|frame.dj_stage.as_ref().and_then(|stage|stage.lock().unwrap().groups.get(&song).cloned()));
+                // Song lanes occupy only their actual interval on the shared
+                // timeline. Outside it, leave the background completely empty.
+                let (left,right)=group.as_ref().map_or((-9.,9.),|group|(
+                    time_x(group.start).max(-9.),time_x(group.end).min(9.)
+                ));
+                if right<=left {continue;}
+                if let (Some(song),Some(group))=(song,group.as_ref()) {
+                    if previous_song!=Some(song) {
+                        self.label(format!("{} · {} · {}",song+1,group.title,if group.active{format!("{:.0}%",group.gain*100.)}else{"played".into()}),[left-0.7,0.75,i as f32*1.6],0xdce9f7);
+                        previous_song=Some(song);
+                    }
+                }
                 let color = lane
                     .parts
                     .first()
                     .map(|p| crate::model::rgb_color(p.color))
                     .unwrap_or(COLORS[i % 8]);
-                self.box_at([0., 0., i as f32 * 1.6], [18., 0.035, 0.7], 0x203449);
+                self.box_at([(left+right)*0.5, 0., i as f32 * 1.6], [right-left, 0.035, 0.7], 0x203449);
                 self.label(
                     lane.display_name().chars().take(24).collect(),
-                    [-9.7, 0.1, i as f32 * 1.6],
+                    [left-0.7, 0.1, i as f32 * 1.6],
                     color,
                 );
-            }
-            // X = time relative to the sounding playhead; Y = MIDI pitch; Z = named part.
+            }            // X = time relative to the sounding playhead; Y = MIDI pitch; Z = named part.
             self.box_at([0., -0.1, -1.1], [18., 0.025, 0.025], 0x7f9dbb);
             self.box_at([-9., 2., -1.1], [0.025, 4.2, 0.025], 0x7f9dbb);
-            self.label("Time / cycles".into(), [0., -0.55, -1.1], 0xc0d4e8);
+            self.label(if overview { "Session / cycles" } else { "Time / cycles" }.into(), [0., -0.55, -1.1], 0xc0d4e8);
             self.label("Pitch / MIDI".into(), [-9., 4.6, -1.1], 0xc0d4e8);
             for note in (36..=108).step_by(24) {
                 let y = pitch_height(Some(note as f64));
@@ -497,8 +523,11 @@ impl Stage {
                     0x91aac4,
                 );
             }
-            for tick in (cycle.floor() as i64 - 2)..=(cycle.floor() as i64 + 6) {
-                let x = (tick as f64 - cycle) as f32 * 3. - 6.;
+            let first_tick = if let Some((start, _)) = range { start as i64 } else { cycle.floor() as i64 - 2 };
+            let last_tick = if overview { end as i64 } else { cycle.floor() as i64 + 6 };
+            let step = if overview { ((last_tick - first_tick + 7) / 8).max(1) as usize } else { 1 };
+            for tick in (first_tick..=last_tick).step_by(step) {
+                let x = time_x(tick as f64);
                 if !(-9.0..=9.0).contains(&x) {
                     continue;
                 }
@@ -509,15 +538,21 @@ impl Stage {
                 let Some(lane) = s.lanes.iter().position(|l| l.id == e.lane) else {
                     continue;
                 };
-                let age = e.cycle - cycle;
-                if !(-2.0..=6.0).contains(&age) {
+                let age = e.cycle - if overview { session_cycle } else { cycle };
+                if !overview && !(-2.0..=6.0).contains(&age) {
                     continue;
                 }
-                let length = (e.duration as f32 * 3.).clamp(0.08, 18.);
+                let (onset, duration) = if let Some((start, end)) = range {
+                    let onset = e.cycle.max(start);
+                    let finish = (e.cycle + e.duration).min(end);
+                    if finish < onset { continue; }
+                    (onset, (finish - onset) / (end - start) * 18.)
+                } else { (e.cycle, e.duration * 3.) };
+                let length = (duration as f32).clamp(0.025, 18.);
                 let active = age <= 0. && age + e.duration > 0.;
                 self.box_at(
                     [
-                        (age as f32) * 3. - 6. + length / 2.,
+                        time_x(onset) + length / 2.,
                         pitch_height(e.pitch),
                         lane as f32 * 1.6,
                     ],
@@ -532,18 +567,23 @@ impl Stage {
                         },
                         0.34,
                     ],
-                    event_color(e, lane),
+                    crate::model::lane_event_color(e, &s.lanes[lane], lane),
                 );
             }
-            self.box_at([-6., 2., depth * 0.5], [0.025, 4.4, 0.025], 0xffffff);
+            let playhead = time_x(if overview { session_cycle } else { cycle });
+            self.box_at([playhead, 2., depth * 0.5], [0.025, 4.4, 0.025], 0xffffff);
             self.box_at(
-                [-6., 0.02, depth * 0.5],
+                [playhead, 0.02, depth * 0.5],
                 [0.025, 0.025, depth + 0.9],
                 0xffffff,
             );
             // Reuse skeletons when a filter or a new score changes the visible lanes.
+            let mut dancers=0;
             for (index, lane) in s.lanes.iter().enumerate() {
-                self.ensure_fox(index);
+                let live_index = live.lanes.iter().position(|l| l.id == lane.id);
+
+                let dancer=dancers;dancers+=1;
+                self.ensure_fox(dancer);
                 let name = lane
                     .parts
                     .first()
@@ -553,9 +593,11 @@ impl Stage {
                 self.host
                     .world
                     .storage
-                    .set(self.foxes[index].root, Name(format!("{name} · fox dancer")));
-                if let Some((hop, color)) = fox_hop(&s, cycle, index) {
-                    self.update_fox(index, hop, cycle, color, frame.visual.fox_opacity);
+                    .set(self.foxes[dancer].root, Name(format!("{name} · fox dancer")));
+                if let Some((mut hop, color)) = live_index.and_then(|i| fox_hop(&live, cycle, i)) {
+                    hop.position[2] = index as f32 * 1.6;
+                    if overview { hop.position[0] = time_x(session_cycle + (hop.position[0] as f64 + 6.) / 3.); }
+                    self.update_fox(dancer, hop, cycle, color, frame.visual.fox_opacity);
                 } else {
                     let color = lane
                         .parts
@@ -563,17 +605,29 @@ impl Stage {
                         .map(|p| crate::model::rgb_color(p.color))
                         .unwrap_or(COLORS[index % COLORS.len()]);
                     self.update_fox(
-                        index,
+                        dancer,
                         Hop {
-                            position: [-6., 0.12, index as f32 * 1.6],
+                            position: [
+                                crate::dj_stage::song_index(&lane.id)
+                                    .and_then(|song| frame.dj_stage.as_ref().and_then(|stage| {
+                                        let stage=stage.lock().unwrap();
+                                        stage.groups.get(&song).map(|group|time_x(session_cycle.clamp(group.start,group.end)))
+                                    }))
+                                    .unwrap_or(playhead),
+                                0.12,
+                                index as f32 * 1.6,
+                            ],
                         },
                         cycle,
                         color,
                         frame.visual.fox_opacity,
                     );
+                    let player=self.host.world.storage.get_mut::<AnimationPlayer>(self.foxes[dancer].root).unwrap();
+                    player.current_clip=player.clips.iter().position(|clip|clip.name.eq_ignore_ascii_case("Survey"));
+                    player.time=0.;
                 }
             }
-            for index in s.lanes.len()..self.foxes.len() {
+            for index in dancers..self.foxes.len() {
                 self.hide_fox(index);
             }
         } else {
@@ -614,6 +668,7 @@ struct Hop {
     position: [f32; 3],
 }
 fn fox_hop(s: &music_link::Snapshot, cycle: f64, lane_index: usize) -> Option<(Hop, u32)> {
+    if s.transport.as_ref().is_some_and(|t|t.paused){return None;}
     let lane = s.lanes.get(lane_index)?;
     let mut events: Vec<_> = s
         .events
@@ -632,26 +687,26 @@ fn fox_hop(s: &music_link::Snapshot, cycle: f64, lane_index: usize) -> Option<(H
     let index = events.iter().rposition(|e| e.cycle <= cycle)?;
     let a = events[index];
     let b = events.get(index + 1).copied().unwrap_or(a);
-    let phase = if b.cycle > a.cycle {
-        // Jump just before the next onset: live producers supply a short
-        // audio lookahead, so do not require an entire future phrase.
-        let flight = (b.cycle - a.cycle).min(0.125);
-        ((cycle - (b.cycle - flight)) / flight).clamp(0., 1.) as f32
-    } else {
-        0.
-    };
-    let point = |e: &music_link::Event| {
+    // Keep the fox planted while the current note sounds. Lookahead only
+    // supplies a landing; it must not pull the fox off a held note early.
+    let note_end=a.cycle+a.duration;
+    let gap=(b.cycle-note_end).max(0.);
+    let flight=gap.min(0.125);
+    let phase=if b.cycle>a.cycle && flight>=0.03 && cycle>=note_end {
+        ((cycle-(b.cycle-flight))/flight).clamp(0.,1.) as f32
+    } else {0.};
+    if cycle>=note_end && phase<=0. {return None;}    let point = |e: &music_link::Event| {
         [
             (e.cycle - cycle) as f32 * 3. - 6. + (e.duration as f32 * 3.).clamp(0.08, 18.) / 2.,
             pitch_height(e.pitch) + 0.04,
             lane_index as f32 * 1.6,
         ]
     };
-    let from = point(a);
+    let from = if gap>0.125 && phase>0. {[-6.,0.12,lane_index as f32*1.6]}else{point(a)};
     let to = point(b);
     let mut position = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * phase);
     position[1] += 4. * phase * (1. - phase) * 0.85;
-    Some((Hop { position }, event_color(a, lane_index)))
+    Some((Hop { position }, crate::model::lane_event_color(a, lane, lane_index)))
 }
 pub(crate) fn fox_focus_target(s: &music_link::Snapshot, cycle: f64) -> Option<[f32; 3]> {
     let hop = s
@@ -788,8 +843,8 @@ mod tests {
             ..Default::default()
         };
         let expanded = snapshot.visual_lanes(&["#0".into()], "");
-        assert_eq!(expanded.lanes[1].parts[0].color, color);
-        assert_eq!(expanded.lanes[1].parts[0].name, "bass");
+        assert_eq!(expanded.lanes[0].parts[0].color, color);
+        assert_eq!(expanded.lanes[0].parts[0].name, "bass");
     }
     #[test]
     fn fox_lands_above_the_highest_chord_note_and_hops_on_the_audio_clock() {
@@ -826,14 +881,25 @@ mod tests {
         let a = fox_hop(&s, 0., 0).unwrap().0;
         assert!((a.position[1] - pitch_height(Some(67.)) - 0.04).abs() < 0.0001);
         assert_eq!(a.position[2], 0.);
+        let mut paused=s.clone();paused.transport=Some(music_link::TransportState{paused:true,view_cycle:None});
+        assert!(fox_hop(&paused,0.,0).is_none(),"paused transport uses the idle pose");
+        assert!(fox_hop(&s,0.5,0).is_none(),"resting fox leaves the old note");
+        assert!(fox_hop(&s,1.5,0).is_none(),"finished lane is idle");
+        let mut held=s.clone();
+        for event in &mut held.events {if event.cycle==0. {event.duration=1.;}}
+        let held_pose=fox_hop(&held,0.9375,0).unwrap().0;
+        assert!((held_pose.position[1]-a.position[1]).abs()<0.0001,"lookahead cannot lift a fox off a held note");
+        let mut short_gap=held.clone();
+        for event in &mut short_gap.events {if event.cycle==0. {event.duration=0.875;}}
+        assert!(fox_hop(&short_gap,0.9375,0).unwrap().0.position[1]>a.position[1],"a real gap permits hopping between note tops");
         let mid = fox_hop(&s, 0.9375, 0).unwrap().0;
         let b = fox_hop(&s, 1., 0).unwrap().0;
-        assert!((mid.position[1] - (a.position[1] + b.position[1]) / 2. - 0.85).abs() < 0.0001);
+        assert!((mid.position[1] - (0.12 + b.position[1]) / 2. - 0.85).abs() < 0.0001);
         assert!((b.position[1] - pitch_height(Some(72.)) - 0.04).abs() < 0.0001);
         assert_eq!(
             fox_hop(&s, 0.9375, 0).unwrap().0.position,
             mid.position,
-            "paused clock freezes the jump"
+            "same audio clock gives the same jump"
         );
     }
 }
@@ -978,7 +1044,7 @@ mod gpu_tests {
             pose(&stage),
             "pause must freeze skeleton and root motion"
         );
-        assert!(stage.labels.iter().any(|l| l.text == "Time / cycles"));
+        assert!(stage.labels.iter().any(|l| l.text == "Session / cycles"));
         assert!(stage.labels.iter().any(|l| l.text == "Pitch / MIDI"));
         let renderer = stage.renderer();
         let mut ring = gpui_nightshade::presentation::readback::ReadbackRing::new(

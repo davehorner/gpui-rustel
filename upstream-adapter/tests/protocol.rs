@@ -8,12 +8,17 @@ use std::{
 };
 fn command(session: &str, generation: u64, request: &str) -> Command {
     Command {
+        studio_direct: false,
         session: session.into(),
         generation,
         request: request.into(),
         lane: "#0".into(),
+        dj_seek: None,
+        dj_mix: None,
+        master_gain: None,
         demo: None,
         tempo: None,
+        deck_plan: None, source_refresh: None,
         source_update: None,
         transport: None,
         semitones: 0,
@@ -248,4 +253,38 @@ fn demo_switch_is_acknowledged_and_does_not_rewrite_scores() {
     assert!(rejected);
     drop(hosted);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn master_gain_is_generation_checked_and_never_transposes_a_lane() {
+    let source = r#"$: note("c3").s("sine")"#;
+    let mut a = Adapter::new("test".into(), source.into(), 1);
+    a.ingest(&layout(source, 1)).unwrap();
+    for (id, gain) in [("mute", 0.0), ("boost", 2.0), ("max", 1584.8932)] {
+        let mut c = command("test", a.snapshot.generation, id);
+        c.master_gain = Some(gain);
+        c.lane.clear();
+        let value = a.encode(c).unwrap();
+        assert_eq!(value["ui_control"]["kind"], "master_gain");
+        assert_eq!(value["ui_control"]["gain"], json!(gain));
+        a.ingest(&json!({"ui_control_ack":{"version":1,"request":id,"accepted":true,"generation":1}}).to_string()).unwrap();
+        assert_eq!(a.snapshot.lanes[0].transpose, 0);
+    }
+    let mut c = command("test", 0, "stale"); c.master_gain = Some(0.0);
+    assert!(a.encode(c).is_err());
+    let mut c = command("test", a.snapshot.generation, "invalid"); c.master_gain = Some(f32::INFINITY);
+    assert!(a.encode(c).is_err());
+}
+
+#[test]
+fn dj_mix_and_cue_are_guarded_and_do_not_transpose_lanes() {
+    let source=r#"$: note("c3").s("sine")"#;
+    let mut a=Adapter::new("test".into(),source.into(),1);a.ingest(&layout(source,1)).unwrap();
+    let mut mix=command("test",a.snapshot.generation,"djmix");mix.dj_mix=Some([0.2,0.8]);mix.lane.clear();
+    let v=a.encode(mix).unwrap();assert_eq!(v["ui_control"]["kind"],"dj_mix");assert_eq!(v["ui_control"]["gains"],json!([0.2f32,0.8f32]));
+    a.ingest(&json!({"ui_control_ack":{"version":1,"request":"djmix","accepted":true,"generation":1}}).to_string()).unwrap();
+    assert_eq!(a.snapshot.lanes[0].transpose,0);
+    let mut seek=command("test",a.snapshot.generation,"cue");seek.dj_seek=Some(88.);seek.lane.clear();assert_eq!(a.encode(seek).unwrap()["ui_control"]["cycle"],88.);
+    let mut bad=command("test",a.snapshot.generation,"bad");bad.dj_mix=Some([f32::NAN,0.]);assert!(a.encode(bad).is_err());
+    let mut stale=command("test",0,"stale");stale.dj_mix=Some([1.,0.]);assert!(a.encode(stale).is_err());
 }

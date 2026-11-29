@@ -253,3 +253,7 @@ python scripts/check_demo_watch.py
 `check_mcp.py` reads the scene endpoint. `check_music_mcp.py` changes playback, executes a test score, verifies invalid-edit recovery and restores the initial demo. `check_demo_identity.py` executes the named saved score and leaves it playing. `check_demo_watch.py` creates/renames/removes a temporary demo and verifies that playback generation stays unchanged.
 
 Implementation: [music tools](../src/music_mcp.rs), [command bridge](../src/bridge.rs), [owned runtime and filesystem notifications](../upstream-adapter/src/host.rs), and [viewer endpoint extension](../patches/viewer-music-extension.patch). The scene tools retain the pinned viewer's own contract and schemas.
+
+## DJ workspace
+
+The same endpoint exposes `dj_state`, `dj_select_scene`, `dj_select_deck` (compatibility), `dj_queue`, `dj_import_score`, `dj_validate_score`, `dj_start`, `dj_stop`, `dj_crossfader` and `dj_mix_next`. See [DJ mode](dj-mode.md) for queue revision guards, runtime acknowledgement boundaries and scene selection, live editing, and explicit launch behavior.

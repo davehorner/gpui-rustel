@@ -7,6 +7,13 @@ mod bridge;
 mod bridge;
 mod charts;
 #[cfg(not(target_arch = "wasm32"))]
+mod dj;
+#[cfg(not(target_arch = "wasm32"))]
+mod dj_score;
+#[cfg(not(target_arch = "wasm32"))]
+mod dj_demos;
+mod foxy_views;
+#[cfg(not(target_arch = "wasm32"))]
 mod desktop_studio;
 mod model;
 #[cfg(not(target_arch = "wasm32"))]
@@ -14,6 +21,7 @@ mod native;
 mod provenance;
 mod stage;
 mod state;
+mod session_history;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::run as run_native;
 #[cfg(target_arch = "wasm32")]
@@ -23,3 +31,8 @@ mod web;
 mod music_mcp;
 #[cfg(not(target_arch = "wasm32"))]
 mod studio_mcp;
+
+#[cfg(not(target_arch = "wasm32"))]
+mod dj_runtime;
+
+mod dj_stage;

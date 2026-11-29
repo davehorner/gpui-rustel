@@ -116,7 +116,7 @@ impl Bridge {
         let worker = std::thread::Builder::new()
             .name("gpui-rustel-runtime".into())
             .spawn(move || {
-                let hosted = match rustel_ui_adapter::Hosted::spawn(config) {
+                let hosted = match rustel_ui_adapter::Hosted::spawn(config.clone()) {
                     Ok(hosted) => hosted,
                     Err(error) => {
                         state.lock().unwrap().status = format!("Rustel could not start: {error}");
@@ -124,6 +124,9 @@ impl Bridge {
                     }
                 };
                 state.lock().unwrap().studio_validator = Some(hosted.validator());
+                let mut hosted = Some(hosted);
+                let mut decks: Option<crate::dj_runtime::Host> = None;
+                let mut direct_apply: Option<Command> = None;
                 loop {
                     if !matches!(
                         stopped.try_recv(),
@@ -132,7 +135,9 @@ impl Bridge {
                         break;
                     }
                     for () in restarts.try_iter() {
-                        let result = hosted.restart();
+                        drop(decks.take());
+                        if hosted.is_none() { hosted=rustel_ui_adapter::Hosted::spawn(config.clone()).ok(); }
+                        let result = hosted.as_ref().ok_or_else(||"Runtime restart failed".to_owned()).and_then(|h|h.restart());
                         let mut state = state.lock().unwrap();
                         state.sessions.clear();
                         state.audio.clear();
@@ -142,7 +147,26 @@ impl Bridge {
                     }
                     for command in receiver.try_iter().take(64) {
                         let request = command.request.clone();
-                        if let Err(error) = hosted.send(command) {
+                        let result = if command.studio_direct && decks.is_some() {
+                            drop(decks.take());
+                            {let mut state=state.lock().unwrap();state.sessions.clear();state.audio.clear();state.dj_stage=None;}
+                            match rustel_ui_adapter::Hosted::spawn(config.clone()) {
+                                Ok(runtime)=>{hosted=Some(runtime);direct_apply=Some(command);Ok(())},
+                                Err(error)=>Err(error.to_string()),
+                            }
+                        } else if let Some(plan)=command.deck_plan.clone() {
+                            if let Some(decks)=&decks { decks.send(command) } else {
+                                // Retire the old stream before opening the shared A/B output.
+                                drop(hosted.take());
+                                state.lock().unwrap().sessions.clear();
+                                match crate::dj_runtime::Host::spawn(plan,command.request.clone()) {
+                                    Ok(host)=>{decks=Some(host);Ok(())}, Err(e)=>Err(e),
+                                }
+                            }
+                        } else if let Some(decks)=&decks {decks.send(command)} else {
+                            hosted.as_ref().ok_or_else(||"Runtime unavailable; restart audio".to_owned()).and_then(|h|h.send(command))
+                        };
+                        if let Err(error) = result {
                             let mut state = state.lock().unwrap();
                             state.pending.remove(&request);
                             state.reply(&Response {
@@ -153,11 +177,20 @@ impl Bridge {
                             state.feedback = error;
                         }
                     }
-                    for event in hosted.events.try_iter().take(64) {
+                    let events = if let Some(decks)=&decks {decks.events.try_iter().take(64).collect::<Vec<_>>()} else {hosted.as_ref().map(|h|h.events.try_iter().take(64).collect()).unwrap_or_default()};
+                    for event in events {
                         use rustel_ui_adapter::Output;
                         let mut state = state.lock().unwrap();
                         match event {
                             Output::Snapshot(s) => {
+                                if let Some(mut apply)=direct_apply.take() {
+                                    apply.session=s.session.clone();apply.generation=s.generation;apply.studio_direct=false;
+                                    if let Some(runtime)=&hosted {
+                                        if let Err(error)=runtime.send(apply.clone()) {
+                                            state.reply(&Response{request:apply.request,accepted:false,message:error});
+                                        }
+                                    }
+                                }
                                 let id = s.session.clone();
                                 state.receive_snapshot(*s);
                                 if state.sessions.contains_key(&id) {
@@ -293,8 +326,13 @@ impl Drop for Bridge {
 }
 pub fn command() -> Command {
     Command {
+        studio_direct: false,
+        dj_seek: None,
+        dj_mix: None,
+        master_gain: None,
         demo: None,
         tempo: None,
+        deck_plan: None, source_refresh: None,
         source_update: None,
         transport: None,
         request: String::new(),

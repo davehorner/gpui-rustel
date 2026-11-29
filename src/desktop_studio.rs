@@ -18,7 +18,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub struct SceneLaunch {
+    pub name:String, pub request:u64, pub revision:u64, pub source:String,
+    remote:Option<(crate::studio_mcp::Reply,u64)>,
+}
 struct Evaluation {
+    accepted:bool,
+    scene:Option<u64>,
     remote: Option<(crate::studio_mcp::Reply, u64)>,
     session: String,
     request: u64,
@@ -28,6 +34,9 @@ struct Evaluation {
     started: Instant,
 }
 pub struct DesktopStudio {
+    pub scene_mode:bool,
+    pub dj_active:bool,
+    scene_launch:Option<SceneLaunch>,
     draft_id: String,
     draft_revision: u64,
     observed_draft: Option<(u64, u64, String)>,
@@ -35,13 +44,21 @@ pub struct DesktopStudio {
     focus: FocusHandle,
     bounds: Bounds<Pixels>,
     cell_width: f32,
+    pixel_ratio: f32,
     session: String,
     generation: u64,
     running_source: String,
     audio_sequence: Option<(u64, u64)>,
+    sent_master_gain: Option<f32>,
+    master_gain_reply: Option<mpsc::Receiver<music_link::Response>>,
     pending: Option<Evaluation>,
     marked: Option<std::ops::Range<usize>>,
     pub status: String,
+    foxy_pool: Option<crate::foxy_views::native::Pool>,
+    foxy_cameras: std::collections::BTreeMap<String, crate::foxy_views::Camera>,
+    foxy_images: std::collections::BTreeMap<String, crate::foxy_views::native::Image>,
+    foxy_drag: Option<(String, Point<Pixels>, bool)>,
+    foxy_selected: Option<String>,
 }
 impl DesktopStudio {
     pub fn new(source: &str, cx: &mut App) -> Result<Self, String> {
@@ -56,6 +73,9 @@ impl DesktopStudio {
             SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         Ok(Self {
+            scene_mode:false,
+            dj_active:false,
+            scene_launch:None,
             draft_id,
             draft_revision: 0,
             observed_draft: None,
@@ -63,25 +83,227 @@ impl DesktopStudio {
             focus: cx.focus_handle(),
             bounds: Bounds::default(),
             cell_width: 8.4,
+            pixel_ratio: 1.,
             session: String::new(),
             generation: 0,
             running_source: source.into(),
             audio_sequence: None,
+            sent_master_gain: None,
+            master_gain_reply: None,
             pending: None,
             marked: None,
             status: "Studio · existing Rustel runtime".into(),
+            foxy_pool: None,
+            foxy_cameras: Default::default(),
+            foxy_images: Default::default(),
+            foxy_drag: None,
+            foxy_selected: None,
         })
     }
-    pub fn foxy_surface(&self) -> Option<(rustel_studio::visuals::FoxyRegion, f32)> {
+    pub fn new_scenes(tracks:&[crate::dj_score::Track],cx:&mut App)->Result<Self,String>{
+        if tracks.is_empty() || tracks.len()>32{return Err("A Studio set supports 1–32 scenes".into());}
+        let state=serde_json::json!({"current":0,"documents":tracks.iter().map(|t|serde_json::json!({"name":format!("{}.strudel",t.title),"source":t.source})).collect::<Vec<_>>()}).to_string();
+        if state.len()>2*1024*1024{return Err("Scene set exceeds 2 MiB".into());}
+        let mut studio=Self::new(&tracks[0].source,cx)?;studio.ui=StudioUi::new(&tracks[0].source,Some(&state))?;studio.scene_mode=true;Ok(studio)
+    }
+    pub fn scene_name(&self)->String{self.ui.host_document().2.strip_suffix(".strudel").unwrap_or(&self.ui.host_document().2).to_owned()}
+    pub fn select_scene_named(&mut self,name:&str,cx:&mut Context<Self>)->Result<(),String>{self.ui.host_scene_named(name)?;cx.notify();Ok(())}
+    pub fn mark_audible_scene(&mut self,name:&str){if self.scene_mode{self.ui.host_scene_audible(name);}}
+    pub fn import_scenes(&mut self,tracks:&[crate::dj_score::Track])->Result<(),String>{for track in tracks{self.ui.host_scene_import(&track.title,&track.source)?;}Ok(())}
+    pub fn take_scene_launch(&mut self)->Option<SceneLaunch>{self.scene_launch.take()}
+    pub fn scene_submitted(&mut self,launch:SceneLaunch,result:Result<(mpsc::Receiver<music_link::Response>,usize),String>,cx:&mut Context<Self>){
+        match result {
+            Ok((reply,track))=>{self.pending=Some(Evaluation{accepted:false,scene:Some(track as u64+1),remote:launch.remote,session:String::new(),request:launch.request,revision:launch.revision,source:launch.source,reply,started:Instant::now()});self.status="Preparing scene · current music continues".into();},
+            Err(e)=>{self.ui.evaluated(launch.request,launch.revision,&launch.source,self.generation,Some(e.clone()));if let Some((reply,_))=launch.remote{reply.send(Err(e.clone()));}self.status=e;}
+        }
+        cx.notify();
+    }
+    pub fn foxy_context(
+        &mut self,
+        shared: crate::bridge::Shared,
+        base: &crate::model::Visual,
+        visible: bool,
+    ) {
+        if !visible || !self.ui.host_foxy_interactive() {
+            self.foxy_selected = None;
+            self.foxy_drag = None;
+        }
+        let regions = if visible {
+            self.ui.host_foxy_regions()
+        } else {
+            Vec::new()
+        };
+        let views = regions
+            .into_iter()
+            .filter(|r| r.width >= 10 && r.height >= 4)
+            .map(|r| {
+                let camera = self.foxy_cameras.entry(r.id.clone()).or_default().clone();
+                crate::foxy_views::View {
+                    width: (f32::from(r.width) * self.cell_width * self.pixel_ratio).round().max(1.) as u32,
+                    height: (f32::from(r.height) * 18. * self.pixel_ratio).round().max(1.) as u32,
+                    pixel_ratio: self.pixel_ratio,
+                    id: r.id,
+                    slot: r.slot,
+                    all: r.all,
+                    camera,
+                }
+            })
+            .collect::<Vec<_>>();
+        if self.foxy_pool.is_none() && !views.is_empty() {
+            self.foxy_pool = Some(crate::foxy_views::native::Pool::new(shared));
+        }
+        if let Some(pool) = &self.foxy_pool {
+            pool.update(views, base);
+            if let Some(error) = pool.error() {
+                self.status = format!("Foxy 3D unavailable: {error}");
+            }
+        }
+    }
+    fn foxy_rect(&self, r: &rustel_studio::visuals::FoxyRegion) -> Bounds<Pixels> {
+        Bounds::new(
+            self.bounds.origin
+                + point(
+                    px(f32::from(r.x) * self.cell_width),
+                    px(f32::from(r.y) * 18.),
+                ),
+            size(
+                px(f32::from(r.width) * self.cell_width),
+                px(f32::from(r.height) * 18.),
+            ),
+        )
+    }
+    fn foxy_image_rect(&self, r: &rustel_studio::visuals::FoxyRegion) -> Bounds<Pixels> {
+        self.foxy_rect(r)
+    }
+    fn foxy_clip(&self, r: &rustel_studio::visuals::FoxyRegion, clip: &[u16;4]) -> Bounds<Pixels> {
+        Bounds::new(self.foxy_rect(r).origin + point(px(f32::from(clip[0])*self.cell_width),px(f32::from(clip[1])*18.)), size(px(f32::from(clip[2])*self.cell_width),px(f32::from(clip[3])*18.)))
+    }
+    fn foxy_hit(&self, r: &rustel_studio::visuals::FoxyRegion, p: Point<Pixels>) -> bool {
+        r.clips.iter().any(|clip| self.foxy_clip(r,clip).contains(&p))
+    }
+    fn foxy_mouse(
+        &mut self,
+        position: Point<Pixels>,
+        kind: MouseEventKind,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.ui.host_foxy_interactive() {
+            self.foxy_selected = None;
+            self.foxy_drag = None;
+            return false;
+        }
+        let regions = self.ui.host_foxy_regions();
+        if matches!(kind, MouseEventKind::Up(_)) && self.foxy_drag.take().is_some() {
+            return true;
+        }
+        if matches!(kind, MouseEventKind::Drag(_)) {
+            if let Some((id, last, pan)) = self.foxy_drag.clone() {
+                if let Some(region) = regions.iter().find(|r| r.id == id) {
+                    let rect = self.foxy_image_rect(region);
+                    let fit = self.foxy_images.get(&id).map_or(4.8, |f| f.fit);
+                    let camera = self.foxy_cameras.entry(id.clone()).or_default();
+                    let dx = f32::from(position.x - last.x);
+                    let dy = f32::from(position.y - last.y);
+                    if pan {
+                        camera.pan(
+                            dx,
+                            dy,
+                            f32::from(rect.size.width),
+                            f32::from(rect.size.height),
+                            fit,
+                        );
+                    } else {
+                        camera.orbit(dx, dy);
+                    }
+                    self.foxy_drag = Some((id, position, pan));
+                    cx.notify();
+                    return true;
+                }
+            }
+        }
+        let Some(region) = regions
+            .iter()
+            .find(|r| r.width >= 10 && r.height >= 4 && self.foxy_hit(r, position))
+        else {
+            if matches!(kind, MouseEventKind::Down(_)) { self.foxy_selected = None; }
+            return false;
+        };
+        match kind {
+            MouseEventKind::Down(button) => {
+                if self.foxy_selected.as_deref() != Some(region.id.as_str()) {
+                    self.foxy_selected = Some(region.id.clone());
+                    self.status = "3D camera selected · drag to orbit · Shift/right-drag to pan · scroll to zoom".into();
+                    cx.notify();
+                    return true;
+                }
+                self.foxy_drag = Some((
+                    region.id.clone(),
+                    position,
+                    modifiers.shift || button == TerminalButton::Right,
+                ));
+                true
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if self.foxy_selected.as_deref() != Some(region.id.as_str()) { return false; }
+                let rect = self.foxy_image_rect(region);
+                let fit = self.foxy_images.get(&region.id).map_or(4.8, |f| f.fit);
+                let x = f32::from(position.x - rect.origin.x) / f32::from(rect.size.width);
+                let y = f32::from(position.y - rect.origin.y) / f32::from(rect.size.height);
+                self.foxy_cameras
+                    .entry(region.id.clone())
+                    .or_default()
+                    .zoom_at(
+                        if kind == MouseEventKind::ScrollUp {
+                            0.88
+                        } else {
+                            1.12
+                        },
+                        [x.clamp(0., 1.), y.clamp(0., 1.), f32::from(rect.size.width) / f32::from(rect.size.height).max(1.)],
+                        fit,
+                    );
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+    fn foxy_paint_images(
+        &self,
+    ) -> Vec<(Bounds<Pixels>, Bounds<Pixels>, std::sync::Arc<RenderImage>)> {
         self.ui
             .host_foxy_regions()
             .into_iter()
-            .find(|r| r.width >= 10 && r.height >= 4)
-            .map(|r| (r, self.cell_width))
+            .flat_map(|region| {
+                let image = self.foxy_image_rect(&region);
+                region.clips.iter().filter_map(|clip| self.foxy_images.get(&region.id).map(|frame| (self.foxy_clip(&region,clip),image,frame.image.clone()))).collect::<Vec<_>>()
+            })
+            .collect()
     }
+    pub fn draft_source(&self)->String {self.ui.source()}
     pub fn play(&mut self, cx: &mut Context<Self>) {
         let result = self.ui.play();
         self.event_result(result, cx);
+    }
+    pub fn goto_lane(&mut self, snapshot: &music_link::Snapshot, lane: &music_link::Lane, cx: &mut Context<Self>) {
+        let source = self.ui.source();
+        let range = crate::model::lane_target(snapshot, lane).and_then(|range| {
+            if source == snapshot.source { return Some(range); }
+            let target = &snapshot.source[range.0..range.1];
+            let mut matches = source.match_indices(target);
+            let (from, _) = matches.next()?;
+            matches.next().is_none().then_some((from, from + target.len()))
+        });
+        if let Some(range) = range {
+            if let Err(error) = self.ui.goto_source_range(range.1, range.0) {
+                self.status = error;
+            } else {
+                self.status = "Selected definition".into();
+            }
+        } else {
+            self.status = "Lane location changed in this draft; draft preserved".into();
+        }
+        cx.notify();
     }
     fn draft_id(&self) -> String {
         self.draft_id.clone()
@@ -187,13 +409,19 @@ impl DesktopStudio {
                 if !reply.active() {
                     return;
                 }
+                if self.scene_mode && self.dj_active {
+                    self.scene_launch=Some(SceneLaunch{name:self.scene_name(),request:0,revision:self.ui.host_document().1,source,remote:Some((reply,self.draft_revision))});
+                    self.status="Preparing selected scene".into();cx.notify();return;
+                }
                 let mut c = command();
                 c.source_update = Some(source.clone());
+                c.studio_direct=!self.dj_active && s.session.starts_with("dj-");
                 match bridge.send_with_reply(s, c) {
                     Some(receiver) => {
                         self.pending = Some(Evaluation {
+                            accepted:false,scene:None,
                             remote: Some((reply, self.draft_revision)),
-                            session: s.session.clone(),
+                            session: if !self.dj_active && s.session.starts_with("dj-"){String::new()}else{s.session.clone()},
                             request: 0,
                             revision: self.ui.host_document().1,
                             source,
@@ -222,6 +450,10 @@ impl DesktopStudio {
         cx.notify();
     }
     fn event(&mut self, event: Event, cx: &mut Context<Self>) {
+        if matches!(&event, Event::Key(_) | Event::Paste(_) | Event::Mouse(MouseEvent {kind: MouseEventKind::Down(_), ..})) {
+            self.foxy_selected = None;
+            self.foxy_drag = None;
+        }
         let result = self.ui.event(event);
         self.event_result(result, cx);
     }
@@ -229,7 +461,7 @@ impl DesktopStudio {
         let Some(received) = &frame.snapshot else {
             self.ui.transport(false, self.generation, 0., 0.5);
             self.status = "Waiting for a live Rustel session…".into();
-            let commands: Vec<serde_json::Value> =
+                    let commands: Vec<serde_json::Value> =
                 serde_json::from_str(&self.ui.commands()).unwrap_or_default();
             for c in commands {
                 if c["type"] == "evaluate" {
@@ -245,56 +477,21 @@ impl DesktopStudio {
             return;
         };
         let s = &received.value;
-        if let Some(pending) = self.pending.take() {
-            match pending.reply.try_recv() {
-                Ok(reply) => {
-                    let error = if pending.session != s.session
-                        || (reply.accepted && pending.source != s.source)
-                    {
-                        Some(
-                            "The selected running score changed before evaluation completed".into(),
-                        )
-                    } else {
-                        (!reply.accepted).then_some(reply.message)
-                    };
-                    self.ui.evaluated(
-                        pending.request,
-                        pending.revision,
-                        &pending.source,
-                        s.generation,
-                        error.clone(),
-                    );
-                    self.status = error
-                        .clone()
-                        .unwrap_or_else(|| "Score accepted by the existing runtime".into());
-                    if let Some((remote, revision)) = pending.remote {
-                        remote.send(match error {Some(error)=>Err(error),None=>Ok(serde_json::json!({"draft_id":self.draft_id(),"revision":revision,"session":s.session,"generation":s.generation,"request":reply.request,"acknowledged":true,"boundary":"runtime_score_snapshot"}))});
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty)
-                    if pending.started.elapsed() < Duration::from_secs(16) =>
-                {
-                    self.pending = Some(pending)
-                }
-                _ => {
-                    let error="Evaluation acknowledgement unavailable; check the running score before retrying".to_owned();
-                    self.ui.evaluated(
-                        pending.request,
-                        pending.revision,
-                        &pending.source,
-                        s.generation,
-                        Some(error.clone()),
-                    );
-                    self.status = error;
-                    if let Some((remote, _)) = pending.remote {
-                        remote.send(Err(self.status.clone()));
-                    }
-                }
+        if let Some(mut pending) = self.pending.take() {
+            let result=match pending.reply.try_recv(){Ok(r)=>{if r.accepted{pending.accepted=true;None}else{Some(Err(r.message))}},Err(mpsc::TryRecvError::Empty)=>None,Err(_) if pending.accepted=>None,Err(_)=>Some(Err("Execution acknowledgement unavailable".into()))};
+            let target=pending.scene.and_then(|id|bridge.shared.lock().unwrap().sessions.values().find(|r|r.value.session_file==format!("dj-track:{}",id-1)&&r.value.source==pending.source).map(|r|r.value.clone())).unwrap_or_else(||s.clone());
+            let result=result.or_else(||(pending.accepted && target.source==pending.source && (pending.scene.is_some() || (pending.session.is_empty() || target.session==pending.session))).then_some(Ok(())));
+            match result {
+                Some(result)=>{let error=result.err();self.ui.evaluated(pending.request,pending.revision,&pending.source,target.generation,error.clone());self.status=error.clone().unwrap_or_else(||"Scene accepted · playback continues".into());
+                    if let Some((remote,revision))=pending.remote{remote.send(match error{Some(e)=>Err(e),None=>Ok(serde_json::json!({"draft_id":self.draft_id(),"revision":revision,"session":target.session,"generation":target.generation,"acknowledged":true,"boundary":"runtime_score_snapshot"}))});}
+                },
+                None if pending.started.elapsed()<Duration::from_secs(if pending.scene.is_some(){60}else{16})=>self.pending=Some(pending),
+                None=>{let error="Scene execution timed out; inspect playback before retrying".to_owned();self.ui.evaluated(pending.request,pending.revision,&pending.source,s.generation,Some(error.clone()));if let Some((r,_))=pending.remote{r.send(Err(error.clone()));}self.status=error;}
             }
         }
-        if self.session != s.session
+        if (!self.scene_mode || s.session.starts_with("dj-deck-")) && (self.session != s.session
             || self.generation != s.generation
-            || self.running_source != s.source
+            || self.running_source != s.source)
         {
             // An external demo/MCP edit follows into a clean editor; preserve an unsent draft.
             let clean = self.ui.source() == self.running_source;
@@ -307,6 +504,7 @@ impl DesktopStudio {
             self.generation = s.generation;
             self.running_source = s.source.clone();
             self.audio_sequence = None;
+            self.sent_master_gain = None;
         }
         let cycle = s.display_cycle(received.at.elapsed().as_secs_f64());
         self.ui.transport(
@@ -336,11 +534,42 @@ impl DesktopStudio {
                 self.audio_sequence = Some((a.generation, a.sequence));
             }
         }
+        if let Some(reply) = &self.master_gain_reply {
+            match reply.try_recv() {
+                Ok(response) => {
+                    self.master_gain_reply = None;
+                    if !response.accepted {
+                        self.status = format!("Master gain refused: {}", response.message);
+                        self.ui.clipboard_status(&self.status);
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.master_gain_reply = None;
+                    self.status = "Master gain acknowledgement unavailable".into();
+                    self.ui.clipboard_status(&self.status);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        let gain = self.ui.gain();
+        if self.sent_master_gain != Some(gain) && self.master_gain_reply.is_none() && bridge.is_hosted() {
+            let mut c = command();
+            c.master_gain = Some(gain);
+            if let Some(reply) = bridge.send_with_reply(s, c) {
+                self.master_gain_reply = Some(reply);
+                self.sent_master_gain = Some(gain);
+            }
+        }
         let commands: Vec<serde_json::Value> =
             serde_json::from_str(&self.ui.commands()).unwrap_or_default();
         for value in commands {
             match value["type"].as_str().unwrap_or("") {
                 "evaluate" => {
+                    if self.scene_mode && self.dj_active {
+                        if self.pending.is_some() || self.scene_launch.is_some(){self.status="A scene launch is still pending".into();continue;}
+                        self.scene_launch=Some(SceneLaunch{name:self.scene_name(),request:value["request"].as_u64().unwrap_or(0),revision:value["revision"].as_u64().unwrap_or(0),source:value["source"].as_str().unwrap_or("").to_owned(),remote:None});
+                        continue;
+                    }
                     let request = value["request"].as_u64().unwrap_or(0);
                     let revision = value["revision"].as_u64().unwrap_or(0);
                     let source = value["source"].as_str().unwrap_or("").to_owned();
@@ -366,10 +595,12 @@ impl DesktopStudio {
                     }
                     let mut c = command();
                     c.source_update = Some(source.clone());
+                    c.studio_direct=!self.dj_active && s.session.starts_with("dj-");
                     if let Some(reply) = bridge.send_with_reply(s, c) {
                         self.pending = Some(Evaluation {
+                            accepted:false,scene:None,
                             remote: None,
-                            session: s.session.clone(),
+                            session: if !self.dj_active && s.session.starts_with("dj-"){String::new()}else{s.session.clone()},
                             request,
                             revision,
                             source,
@@ -408,6 +639,9 @@ impl DesktopStudio {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
+        if self.foxy_mouse(position, kind, modifiers, cx) {
+            return;
+        }
         let x = (f32::from(position.x - self.bounds.origin.x) / self.cell_width).max(0.) as u16;
         let y = (f32::from(position.y - self.bounds.origin.y) / 18.).max(0.) as u16;
         self.event(
@@ -446,7 +680,7 @@ impl DesktopStudio {
             }
             other
                 if other.chars().count() == 1
-                    && (key.modifiers.control || key.modifiers.platform || key.modifiers.alt) =>
+                    && (key.modifiers.control || key.modifiers.platform || key.modifiers.alt || self.ui.log_focused()) =>
             {
                 let Some(c) = other.chars().next() else {
                     return;
@@ -602,7 +836,21 @@ impl EntityInputHandler for DesktopStudio {
     }
 }
 impl Render for DesktopStudio {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let images = self
+            .foxy_pool
+            .as_ref()
+            .map(|p| p.images())
+            .unwrap_or_default();
+        for (id, old) in &self.foxy_images {
+            if images
+                .get(id)
+                .is_none_or(|new| !std::sync::Arc::ptr_eq(&new.image, &old.image))
+            {
+                let _ = window.drop_image(old.image.clone());
+            }
+        }
+        self.foxy_images = images;
         let entity = cx.entity();
         let paint_entity = entity.clone();
         div()
@@ -615,6 +863,20 @@ impl Render for DesktopStudio {
                 MouseButton::Left,
                 cx.listener(|view, event: &MouseDownEvent, window, cx| {
                     window.focus(&view.focus, cx);
+                    if event.click_count >= 2 {
+                        if let Some(region) = view
+                            .ui
+                            .host_foxy_regions()
+                            .into_iter()
+                            .find(|r| view.ui.host_foxy_interactive() && view.foxy_hit(r,event.position))
+                        {
+                            view.foxy_cameras
+                                .insert(region.id, crate::foxy_views::Camera::default());
+                            view.foxy_drag = None;
+                            cx.notify();
+                            return;
+                        }
+                    }
                     view.mouse(
                         event.position,
                         MouseEventKind::Down(TerminalButton::Left),
@@ -646,6 +908,28 @@ impl Render for DesktopStudio {
                     cx,
                 )
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|view, event: &MouseDownEvent, _, cx| {
+                    view.mouse(
+                        event.position,
+                        MouseEventKind::Down(TerminalButton::Right),
+                        event.modifiers,
+                        cx,
+                    );
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|view, event: &MouseUpEvent, _, cx| {
+                    view.mouse(
+                        event.position,
+                        MouseEventKind::Up(TerminalButton::Right),
+                        event.modifiers,
+                        cx,
+                    );
+                }),
+            )
             .on_scroll(cx.listener(|view, event: &ScrollEvent, _, cx| {
                 let dy = event.delta.pixel_delta(px(18.)).y;
                 view.mouse(
@@ -664,6 +948,7 @@ impl Render for DesktopStudio {
                     move |bounds, window, cx| {
                         entity.update(cx, |view, _| {
                             view.bounds = bounds;
+                            view.pixel_ratio = window.scale_factor();
                             let measure = window.text_system().shape_line(
                                 "M".into(),
                                 px(14.),
@@ -693,6 +978,7 @@ impl Render for DesktopStudio {
                         let width = view.cell_width;
                         let focus = view.focus.clone();
                         let cursor = view.ui.cursor();
+                        let foxy = view.foxy_paint_images();
                         window.handle_input(
                             &focus,
                             ElementInputHandler::new(bounds, paint_entity.clone()),
@@ -700,7 +986,20 @@ impl Render for DesktopStudio {
                         );
                         if let Some(buffer) = buffer {
                             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                                paint(&buffer, cursor, width, bounds, window, cx)
+                                paint(&buffer, cursor, width, bounds, window, cx);
+                                for (outer, image, frame) in foxy {
+                                    window.with_content_mask(Some(ContentMask {bounds: outer}), |window| {
+                                    window.paint_quad(fill(outer, rgb(0x08111c)));
+                                    let _ = window.paint_image(
+                                        outer,
+                                        image,
+                                        Corners::default(),
+                                        frame,
+                                        0,
+                                        false,
+                                    );
+                                    });
+                                }
                             });
                         }
                     },
@@ -867,6 +1166,53 @@ fn paint(
 mod tests {
     use super::{StudioUi, byte_offset};
     #[test]
+    fn studio_log_owns_shortcuts_and_preserves_host_foxy_surfaces() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+            let source = "$: note(\"c4\").s(\"sine\")._foxy({mode:\"3d\"})";
+            let mut ui = StudioUi::new(source, None).unwrap();
+            ui.play().unwrap();
+                    let commands: Vec<serde_json::Value> = serde_json::from_str(&ui.commands()).unwrap();
+            let e = commands.iter().find(|e| e["type"] == "evaluate").unwrap();
+            ui.evaluated(e["request"].as_u64().unwrap(), e["revision"].as_u64().unwrap(), source, 1, None);
+            ui.render(100,40).unwrap();
+            assert!(!ui.host_foxy_regions().is_empty());
+            ui.event(Event::Key(KeyEvent::new(KeyCode::F(9),KeyModifiers::NONE))).unwrap();
+            ui.render(100,40).unwrap();
+            assert!(ui.log_focused());
+            assert!(!ui.host_foxy_regions().is_empty());
+            assert!(ui.host_foxy_interactive(), "uncovered 3D area can still be selected");
+            ui.event(Event::Key(KeyEvent::new(KeyCode::Char('v'),KeyModifiers::NONE))).unwrap();
+            let frame=ui.render(100,40).unwrap();
+            let text=frame.content.iter().map(|c|c.symbol()).collect::<String>();
+            assert!(text.contains("log:"), "{text}");
+            assert_eq!(ui.source(),source);
+            ui.event(Event::Key(KeyEvent::new(KeyCode::F(9),KeyModifiers::NONE))).unwrap();
+            ui.render(100,40).unwrap();
+            assert!(!ui.host_foxy_regions().is_empty());
+        }).unwrap().join().unwrap();
+    }
+    #[test]
+    fn source_navigation_reveals_utf8_statement_without_editing_or_playing() {
+        std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+            let source = format!("{}$: note(\"c4\").s(\"sine\")", "// café\n".repeat(60));
+            let mut ui = StudioUi::new(&source, None).unwrap();
+            ui.render(80, 20).unwrap();
+            let _ = ui.commands();
+            let before = ui.host_document();
+            let start = source.find("$:").unwrap();
+            ui.goto_source_range(start, source.len()).unwrap();
+            assert_eq!(ui.host_selection(), (start, source.len()));
+            let frame = ui.render(80, 20).unwrap();
+            let text = frame.content.iter().map(|c| c.symbol()).collect::<String>();
+            assert!(text.contains("sine"));
+            assert_eq!(ui.source(), source);
+            assert_eq!(ui.host_document(), before);
+            assert!(!ui.commands().contains("evaluate"));
+            assert!(ui.goto_source_range(source.find('é').unwrap() + 1, source.len()).is_err());
+        }).unwrap().join().unwrap();
+    }
+    #[test]
     fn foxes_run_on_bars_and_jump_to_the_next_highest_chord_note() {
         use rustel_studio::visuals::foxy_motion;
         let notes = [(0., 0.4, 48.), (0.8, 1.4, 60.), (0.8, 1.4, 72.)];
@@ -904,7 +1250,7 @@ mod tests {
                 assert_ne!(ui.host_document().1, before.1);
                 for _ in 0..3 {
                     ui.render(80, 25).unwrap();
-                    let commands: Vec<serde_json::Value> =
+                            let commands: Vec<serde_json::Value> =
                         serde_json::from_str(&ui.commands()).unwrap();
                     assert!(
                         !commands

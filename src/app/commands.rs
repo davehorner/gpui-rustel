@@ -12,6 +12,7 @@ enum Action {
     Pause,
     Stop,
     Mode(usize),
+    Timeline(model::Timeline),
     Demo(String),
     Camera(u8),
     CameraControls,
@@ -20,6 +21,10 @@ enum Action {
     Fullscreen,
     ResetFlat,
     Studio,
+    #[cfg(not(target_arch = "wasm32"))]
+    Dj,
+    GotoSource,
+    GotoStudio,
     #[cfg(not(target_arch = "wasm32"))]
     Console,
     #[cfg(not(target_arch = "wasm32"))]
@@ -47,6 +52,8 @@ impl MusicApp {
                 enabled,
             })
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        add("DJ: A/B decks and queue".into(),Action::Dj,true);
         add(
             if frame.capabilities.as_ref().is_some_and(|c| c.restart) {
                 "Restart music"
@@ -92,6 +99,8 @@ impl MusicApp {
             );
         }
         add("Open Rustel Studio".into(), Action::Studio, true);
+        add("Lane labels: go to highlighted source".into(), Action::GotoSource, true);
+        add("Lane labels: go to Studio".into(), Action::GotoStudio, true);
         add("Toggle fullscreen".into(), Action::Fullscreen, true);
         add("Reset flat view".into(), Action::ResetFlat, true);
         add(
@@ -121,6 +130,9 @@ impl MusicApp {
         for (index, label) in MODES.iter().enumerate() {
             add(format!("View: {label}"), Action::Mode(index), true);
         }
+        for timeline in model::Timeline::ALL {
+            add(format!("Timeline: {}", timeline.label()), Action::Timeline(timeline), true);
+        }
         if let Some(s) = snapshot {
             for name in &s.demos {
                 add(format!("Demo: {name}"), Action::Demo(name.clone()), true);
@@ -143,6 +155,9 @@ impl MusicApp {
             Action::Stop => self.send(|c| c.transport = Some(TransportCommand::Stop), cx),
             Action::Demo(name) => self.choose(Choice::Demo(name), cx),
             Action::Mode(index) => self.choose(Choice::Mode(index), cx),
+            Action::Timeline(timeline) => self.choose(Choice::Timeline(timeline), cx),
+            Action::GotoSource => self.goto_studio = false,
+            Action::GotoStudio => self.goto_studio = true,
             Action::Restart => self.bridge.restart_runtime(),
             Action::Fullscreen => window.toggle_fullscreen(),
             Action::CameraControls => {
@@ -195,6 +210,8 @@ impl MusicApp {
                 self.load_editor(window, cx);
             }
             Action::Studio => self.open_studio(window, cx),
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Dj => {self.dj_open=true;self.studio_open=false;cx.notify();},
         }
         cx.notify();
     }

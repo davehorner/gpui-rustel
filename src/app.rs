@@ -1,4 +1,6 @@
 mod commands;
+#[cfg(not(target_arch = "wasm32"))]
+mod dj;
 use crate::bridge::{Bridge, command};
 use crate::model::{Frame, MODES, Settings};
 use crate::{charts, model};
@@ -22,6 +24,7 @@ use std::{sync::Arc, time::Duration};
 
 #[derive(Clone)]
 enum Choice {
+    Timeline(model::Timeline),
     Mode(usize),
     Session(String),
     Demo(String),
@@ -44,6 +47,8 @@ pub(crate) struct MusicApp {
     settings: Settings,
     viewport: Entity<NightshadeViewport>,
     focused: String,
+    goto_studio: bool,
+    source_reveal: u64,
     source_open: bool,
     camera_controls_open: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +65,12 @@ pub(crate) struct MusicApp {
     studio: Option<Entity<crate::desktop_studio::DesktopStudio>>,
     #[cfg(not(target_arch = "wasm32"))]
     studio_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    dj: dj::Workspace,
+    #[cfg(not(target_arch = "wasm32"))]
+    dj_open: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    dj_slider: Entity<gpui_kit::component::slider::SliderState>,
     source_scroll: ScrollHandle,
     drag: Option<Point<Pixels>>,
     tempo: Entity<InputState>,
@@ -67,6 +78,8 @@ pub(crate) struct MusicApp {
     _poll: Task<()>,
 }
 impl MusicApp {
+    #[cfg(target_arch = "wasm32")]
+    fn dj_button(&self,_:&mut Context<Self>)->AnyElement {div().into_any_element()}
     #[cfg(not(target_arch = "wasm32"))]
     fn service_studio(&mut self, cx: &mut Context<Self>) {
         let requests = self
@@ -77,6 +90,8 @@ impl MusicApp {
             .studio_requests
             .drain(..)
             .collect::<Vec<_>>();
+        let (dj_requests,requests):(Vec<_>,Vec<_>)=requests.into_iter().partition(|r|r.name.starts_with("dj_"));
+        for request in dj_requests {self.dj_request(request,cx);}
         if self.studio.is_none() && requests.iter().any(|r| r.reply.active()) {
             let source = self
                 .snapshot()
@@ -93,13 +108,20 @@ impl MusicApp {
             }
         }
         if let Some(studio) = self.studio.clone() {
-            let frame = Frame::read(&self.bridge.shared, &self.settings);
+            let frame = self.dj_studio_frame(cx);
             studio.update(cx, |studio, cx| {
+                studio.foxy_context(self.bridge.shared.clone(), &frame.visual, self.studio_open);
+                studio.dj_active=self.dj.active;
                 studio.tick(&frame, &mut self.bridge, cx);
+                if self.dj.active && let Some(plan)=&self.dj.plan{let i=plan.current(self.dj.cycle);studio.mark_audible_scene(&self.dj.catalogue[plan.queue[i].track].title);}
                 for request in requests {
                     studio.mcp_request(request, &frame, &mut self.bridge, self.studio_open, cx);
                 }
             });
+            if let Some(launch)=studio.update(cx,|studio,_|studio.take_scene_launch()){
+                let result=self.dj_execute_scene(&launch,cx);
+                studio.update(cx,|studio,cx|studio.scene_submitted(launch,result,cx));
+            }
         }
     }
     fn open_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -365,7 +387,14 @@ impl MusicApp {
                 }
                 CameraControl::Fox => {
                     if let Some((s, cycle)) = &projected {
-                        if let Some(target) = crate::stage::fox_focus_target(s, *cycle) {
+                        if let Some(mut target) = crate::stage::fox_focus_target(s, *cycle) {
+                            if frame.visual.timeline != model::Timeline::Live {
+                                let offset = frame.history.as_ref().map_or(0., |h| h.lock().unwrap().offset);
+                                let now = offset + cycle;
+                                let end = frame.history.as_ref().map_or(now, |h| h.lock().unwrap().end.max(now)).ceil().max(1.);
+                                let (start, end) = frame.visual.timeline.range(end).unwrap();
+                                target[0] = (((now + (target[0] as f64 + 6.) / 3.) - start) / (end - start) * 18. - 9.) as f32;
+                            }
                             pose.target = target;
                             pose.distance = 3.5 / fit * 4.;
                         }
@@ -480,6 +509,36 @@ impl MusicApp {
                     ),
             )
     }
+    fn goto_lane(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.snapshot() else { return; };
+        let Some(lane) = model::source_labels(&s).into_iter().chain(model::const_lanes(&s)).find(|l| l.id == id) else { return; };
+        self.focused = id.into();
+        self.source_reveal = self.source_reveal.wrapping_add(1);
+        if self.goto_studio {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.open_studio(window, cx);
+                if let Some(studio) = &self.studio {
+                    studio.update(cx, |studio, cx| studio.goto_lane(&s, &lane, cx));
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(range) = model::lane_target(&s, &lane)
+                && let Some(browser) = web_sys::window()
+            {
+                let jump = serde_json::json!({"source":s.source,"from":range.1,"to":range.0,"name":if s.demo.is_empty(){"Stage source.strudel"}else{&s.demo}});
+                if let Ok(Some(storage)) = browser.session_storage() {
+                    if storage.set_item("rustel-studio-jump-v1", &jump.to_string()).is_ok() {
+                        let _ = browser.location().set_search("?studio");
+                    }
+                }
+            }
+        } else {
+            self.source_open = true;
+
+        }
+        cx.notify();
+    }
     fn snapshot(&self) -> Option<Arc<Snapshot>> {
         Frame::read(&self.bridge.shared, &self.settings)
             .snapshot
@@ -495,6 +554,11 @@ impl MusicApp {
     }
     fn choose(&mut self, choice: Choice, cx: &mut Context<Self>) {
         match choice {
+            Choice::Timeline(timeline) => {
+                let mut v = self.settings.lock().unwrap();
+                v.timeline = timeline;
+                v.camera_reframe = v.camera_reframe.wrapping_add(1);
+            }
             Choice::Mode(mode) => self.settings.lock().unwrap().mode = mode,
             Choice::Gain(gain) => self.settings.lock().unwrap().gain = gain,
             Choice::Session(session) => {
@@ -538,6 +602,7 @@ impl MusicApp {
             .label(label)
             .disabled(items.is_empty())
             .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.scrollable(true);
                 for (label, choice) in &items {
                     let app = app.clone();
                     let choice = choice.clone();
@@ -621,6 +686,15 @@ impl MusicApp {
                     app.run_editor(cx);
                 }
             });
+        #[cfg(not(target_arch = "wasm32"))]
+        let dj_slider = cx.new(|_| gpui_kit::component::slider::SliderState::new().min(0.).max(100.).step(0.1).default_value(0.));
+        #[cfg(not(target_arch = "wasm32"))]
+        let dj_subscription = cx.subscribe(&dj_slider, |app, _, event: &gpui_kit::component::slider::SliderEvent, cx| {
+            use gpui_kit::component::slider::{SliderEvent,SliderValue};
+            if let SliderEvent::Change(SliderValue::Single(value))=event {
+                app.dj_cue_next(cx);app.dj.x=(*value/100.).clamp(0.,1.);app.dj.auto=false;cx.notify();
+            }
+        });
         let poll = cx.spawn(async |app, cx| {
             loop {
                 cx.background_executor()
@@ -636,6 +710,7 @@ impl MusicApp {
                             .unwrap()
                             .sessions
                             .keys()
+                            .filter(|id|!id.starts_with("dj-clock-"))
                             .cloned()
                             .collect();
                         let mut v = app.settings.lock().unwrap();
@@ -662,7 +737,7 @@ impl MusicApp {
                         }
                         drop(v);
                         #[cfg(not(target_arch = "wasm32"))]
-                        app.service_studio(cx);
+                        { app.service_dj(cx); app.service_studio(cx); }
                         cx.notify();
                     })
                     .is_err()
@@ -677,6 +752,8 @@ impl MusicApp {
             settings,
             viewport,
             focused: String::new(),
+            goto_studio: false,
+            source_reveal: 0,
             source_open: false,
             camera_controls_open: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -693,12 +770,20 @@ impl MusicApp {
             studio: None,
             #[cfg(not(target_arch = "wasm32"))]
             studio_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            dj: dj::Workspace::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            dj_open: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            dj_slider,
             source_scroll: ScrollHandle::new(),
             drag: None,
             tempo,
             _subscriptions: {
                 #[allow(unused_mut)]
                 let mut subscriptions = vec![subscription];
+                #[cfg(not(target_arch = "wasm32"))]
+                subscriptions.push(dj_subscription);
                 #[cfg(not(target_arch = "wasm32"))]
                 subscriptions.push(editor_subscription);
                 subscriptions
@@ -718,19 +803,15 @@ impl Render for MusicApp {
                 .child(self.viewport.clone())
                 .into_any_element();
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.dj_open { return self.render_dj(window,cx); }
         let narrow = f32::from(window.viewport_size().width) < 760.;
         let frame = Frame::read(&self.bridge.shared, &self.settings);
         #[cfg(not(target_arch = "wasm32"))]
         if self.studio_open {
             let studio = self.studio.as_ref().unwrap().clone();
-            let foxy = studio.read(cx).foxy_surface();
-            self.settings.lock().unwrap().foxy_active = foxy.is_some();
-            self.settings.lock().unwrap().foxy_slot = foxy
-                .as_ref()
-                .and_then(|(r, _)| if r.all { None } else { r.slot });
             self.viewport
-                .update(cx, |viewport, cx| viewport.set_visible(foxy.is_some(), cx));
-            let viewport = self.viewport.clone();
+                .update(cx, |viewport, cx| viewport.set_visible(false, cx));
             let status = studio.read(cx).status.clone();
             let play = studio.clone();
             let stop = studio.clone();
@@ -745,6 +826,9 @@ impl Render for MusicApp {
                         .flex()
                         .gap_2()
                         .p_2()
+                        .when(self.dj.active, |row| row
+                            .child(div().child(format!("Scene set · {} · {}",if self.dj.auto{"Auto crossfade"}else{"Manual"},crate::dj::clock(self.dj.cycle*240./crate::dj::BPM))))
+                            .child(Button::new("studio-dj").label("Queue / mix").on_click(cx.listener(|app,_,_,cx|{app.studio_open=false;app.dj_open=true;cx.notify();}))))
                         .child(Button::new("studio-back").label("Back to stage").on_click(
                             cx.listener(|app, _, window, cx| {
                                 app.studio_open = false;
@@ -756,7 +840,7 @@ impl Render for MusicApp {
                         ))
                         .child(
                             Button::new("studio-play")
-                                .label("Play / Evaluate")
+                                .label(if self.dj.active{"Launch / apply scene"}else{"Play / Evaluate"})
                                 .primary()
                                 .bg(rgb(0x2563eb))
                                 .text_color(rgb(0xffffff))
@@ -767,28 +851,11 @@ impl Render for MusicApp {
                         .child(Button::new("studio-stop").label("Stop").on_click(
                             move |_, _, cx| stop.update(cx, |studio, cx| studio.stop(cx)),
                         ))
+                        .child(self.dj_button(cx))
                         .child("Studio · native GPUI · shared runtime"),
                 )
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_hidden()
-                        .child(studio)
-                        .when_some(foxy, |view, (region, cw)| {
-                            view.child(
-                                div()
-                                    .absolute()
-                                    .left(px(f32::from(region.x) * cw))
-                                    .top(px(f32::from(region.y) * 18.))
-                                    .w(px(f32::from(region.width) * cw))
-                                    .h(px(f32::from(region.height) * 18.))
-                                    .overflow_hidden()
-                                    .child(viewport),
-                            )
-                        }),
-                )
+                .when(self.dj.active,|view|view.child(div().px_2().pb_1().text_xs().child(self.dj_scene_status())))
+                .child(div().flex_1().min_h_0().overflow_hidden().child(studio))
                 .child(div().p_2().text_xs().child(status))
                 .into_any_element();
         }
@@ -797,6 +864,7 @@ impl Render for MusicApp {
         self.viewport
             .update(cx, |viewport, cx| viewport.set_visible(v.mode == 0, cx));
         let s = frame.snapshot.as_ref().map(|s| s.value.clone());
+        let is_dj_scene=s.as_ref().is_some_and(|s|s.session.starts_with("dj-deck-"));
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(snapshot) = &s {
             self.sync_editor(&snapshot.source, window, cx);
@@ -807,17 +875,11 @@ impl Render for MusicApp {
             .lock()
             .unwrap()
             .sessions
-            .keys()
-            .map(|s| (s.clone(), Choice::Session(s.clone())))
+            .iter()
+            .filter(|(id,_)|!id.starts_with("dj-clock-"))
+            .map(|(id,s)| (if id.starts_with("dj-deck-"){s.value.demo.clone()}else{id.clone()}, Choice::Session(id.clone())))
             .collect();
         let capabilities = frame.capabilities.as_ref();
-        let browser_javascript = capabilities.is_some_and(|c| c.backend == "browser-js-wasm");
-        let browser_audio = capabilities.is_some_and(|c| c.backend.starts_with("browser-"));
-        let has_named_parts = capabilities.is_none_or(|c| c.named_parts)
-            || frame
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.value.lanes.iter().any(|l| !l.parts.is_empty()));
         let can_pause = capabilities.is_none_or(|c| c.pause);
         let can_seek = capabilities.is_none_or(|c| c.seek);
         let native_restart = capabilities.is_some_and(|c| c.restart);
@@ -838,17 +900,17 @@ impl Render for MusicApp {
             .snapshot
             .as_ref()
             .map_or(0., |s| s.value.display_cycle(s.at.elapsed().as_secs_f64()));
-        let demos = s.as_ref().map_or(vec![], |s| {
+        let mut demos = s.as_ref().map_or(vec![], |s| {
             s.demos
                 .iter()
                 .map(|s| (s.clone(), Choice::Demo(s.clone())))
-                .collect()
+                .collect::<Vec<_>>()
         });
+        demos.sort_by_cached_key(|(name, _)| name.to_lowercase());
         let mut lanes = vec![("All lanes".into(), Choice::Lane(String::new()))];
         if let Some(s) = &s {
             lanes.extend(
-                s.lanes
-                    .iter()
+                model::const_lanes(s).into_iter()
                     .map(|l| (l.display_name(), Choice::Lane(l.id.clone()))),
             );
         }
@@ -868,17 +930,19 @@ impl Render for MusicApp {
                     .label("Studio")
                     .on_click(cx.listener(|app, _, window, cx| app.open_studio(window, cx))),
             )
+            .child(self.dj_button(cx))
             .child(self.console_toggle(cx))
-            .child(self.menu(
+            .when(!is_dj_scene, |toolbar| toolbar.child(self.menu(
                 "session",
                 if v.session.is_empty() {
                     "No live session".into()
                 } else {
-                    v.session.clone()
+                    s.as_ref().filter(|s|s.session.starts_with("dj-deck-")).map_or_else(||v.session.clone(),|s|format!("Scene: {}",s.demo))
                 },
                 sessions,
                 cx,
-            ))
+            )))
+            .when(is_dj_scene, |toolbar|toolbar.child(div().px_2().child(format!("{}: {}",if s.as_ref().and_then(|s|s.transport.as_ref()).is_some_and(|t|t.paused){"Stopped"}else{"Playing"},s.as_ref().map_or("",|s|s.demo.as_str())))))
             .child(
                 self.menu(
                     "demo",
@@ -906,7 +970,7 @@ impl Render for MusicApp {
                 if v.lane.is_empty() {
                     "All lanes".into()
                 } else {
-                    v.lane.clone()
+                    lanes.iter().find_map(|(name,choice)|match choice {Choice::Lane(id) if *id==v.lane=>Some(name.clone()),_=>None}).unwrap_or_else(||v.lane.clone())
                 },
                 lanes,
                 cx,
@@ -975,6 +1039,10 @@ impl Render for MusicApp {
                         cx.notify();
                     })),
             )
+            .when(v.mode == 0, |toolbar| toolbar.child(self.menu(
+                "timeline-view", format!("Timeline: {}", v.timeline.label()),
+                model::Timeline::ALL.into_iter().map(|t| (t.label().into(), Choice::Timeline(t))).collect(), cx,
+            )))
             .child(
                 Button::new("orbit")
                     .label(format!("Orbit: {}", if v.orbit { "on" } else { "off" }))
@@ -1033,6 +1101,7 @@ impl Render for MusicApp {
                     ),
                 )
             });
+        let set_cycle=frame.dj_stage.as_ref().map(|stage|stage.lock().unwrap().cycle());
         let content = if v.mode == 0 {
             self.viewport.clone().into_any_element()
         } else {
@@ -1089,180 +1158,50 @@ impl Render for MusicApp {
             }));
         let mut source = div()
             .id("source-lanes")
-            .w(px(360.))
+            .w(px(if narrow { f32::from(window.viewport_size().width).min(360.) } else { f32::from(window.viewport_size().width) * 0.48 }))
+            .text_size(px(12.)).line_height(px(17.)).font_family("monospace")
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()
             .track_scroll(&self.source_scroll)
-            .p_3()
-            .gap_3()
+            .p_2()
+            .gap_1()
             .flex()
             .flex_col()
             .bg(rgb(0x0c1622));
         if let Some(s) = &s {
-            for (index, lane) in s.lanes.iter().enumerate() {
+            let mut labels = div().flex().flex_wrap().gap_1();
+            let const_lanes = model::source_labels(s);
+            for (index, lane) in const_lanes.iter().enumerate() {
                 let id = lane.id.clone();
-                let focus = id.clone();
-                let solo = id.clone();
-                let minus = id.clone();
-                let plus = id.clone();
-                let expand = id.clone();
-                let mut card = div()
-                    .flex_shrink_0()
-                    .p_2()
-                    .border_1()
-                    .border_color(rgb(model::COLORS[index % 8]))
-                    .rounded_md()
-                    .gap_2()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        Button::new(("focus-lane", index))
-                            .label(lane.display_name())
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                app.focused = focus.clone();
-                                cx.notify();
-                            })),
-                    )
-                    .child(format!("Line {} · {:+} st", lane.line, lane.transpose))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                Button::new(("solo", index))
-                                    .label(if s.solo_lane.as_ref() == Some(&id) {
-                                        "Unsolo"
-                                    } else {
-                                        "Solo"
-                                    })
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        let enabled = app
-                                            .snapshot()
-                                            .is_some_and(|s| s.solo_lane.as_ref() != Some(&solo));
-                                        app.send(
-                                            |c| {
-                                                c.lane = solo.clone();
-                                                c.solo = Some(enabled);
-                                            },
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new(("down", index))
-                                    .label("−1 st")
-                                    .disabled(lane.transpose <= -48)
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        let t = app.snapshot().and_then(|s| {
-                                            s.lanes
-                                                .iter()
-                                                .find(|l| l.id == minus)
-                                                .map(|l| l.transpose)
-                                        });
-                                        if let Some(t) = t {
-                                            app.send(
-                                                |c| {
-                                                    c.lane = minus.clone();
-                                                    c.semitones = (t - 1).max(-48);
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            )
-                            .child(
-                                Button::new(("up", index))
-                                    .label("+1 st")
-                                    .disabled(lane.transpose >= 48)
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        let t = app.snapshot().and_then(|s| {
-                                            s.lanes
-                                                .iter()
-                                                .find(|l| l.id == plus)
-                                                .map(|l| l.transpose)
-                                        });
-                                        if let Some(t) = t {
-                                            app.send(
-                                                |c| {
-                                                    c.lane = plus.clone();
-                                                    c.semitones = (t + 1).min(48);
-                                                },
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            ),
-                    );
-                if !lane.parts.is_empty() {
-                    card = card.child(
-                        Button::new(("parts", index))
-                            .label(if v.expanded.contains(&expand) {
-                                "Collapse parts"
-                            } else {
-                                "Expand parts"
-                            })
-                            .on_click(cx.listener(move |app, _, _, cx| {
-                                let mut v = app.settings.lock().unwrap();
-                                if v.expanded.contains(&expand) {
-                                    v.expanded.retain(|id| id != &expand);
-                                } else {
-                                    v.expanded.push(expand.clone());
-                                }
-                                cx.notify();
-                            })),
-                    );
-                    for part in &lane.parts {
-                        card =
-                            card.child(div().text_color(rgb(model::rgb_color(part.color))).child(
-                                format!(
-                                    "{}{}",
-                                    if part.helper { "↳ helper " } else { "↳ " },
-                                    part.name
-                                ),
-                            ));
-                    }
-                }
-                if self.focused == lane.id {
-                    card = card.child(
-                        gpui_kit::base::SelectableText::new(
-                            ("lane-source", index),
-                            s.source.clone(),
-                        )
-                        .highlights(model::source_highlights(s, cycle, &lane.id)),
-                    );
-                }
-                source = source.child(card);
-            }
-            source = source.child(if browser_audio {
-                if browser_javascript {
-                    "JAVASCRIPT SCORE · Rustel WASM"
-                } else {
-                    "BROWSER SYNTH SCORE · mini notation"
-                }
-            } else if !has_named_parts {
-                "SOURCE · verified revision"
-            } else {
-                "SHARED DEFINITIONS"
-            });
-            for (i, d) in s.shared_definitions().into_iter().take(128).enumerate() {
-                source = source.child(div().text_color(rgb(model::rgb_color(d.color))).child(
-                    gpui_kit::base::SelectableText::new(
-                        ("definition", i),
-                        format!(
-                            "{}{}",
-                            d.name,
-                            d.value.map_or(String::new(), |v| format!(" = {v:.3}"))
-                        ),
-                    ),
-                ));
-            }
-            if self.focused.is_empty() {
-                source = source.child(
-                    gpui_kit::base::SelectableText::new("score-source", s.source.clone())
-                        .highlights(model::source_highlights(s, cycle, "")),
+                let names: Vec<_> = lane.parts.iter().filter(|p| !p.helper).map(|p| p.name.as_str()).collect();
+                let label = if names.is_empty() { lane.display_name() } else { names.join(", ") };
+                let color = lane.parts.iter().find(|p| !p.helper).map_or(model::COLORS[index % 8], |p| model::rgb_color(p.color));
+                let line = model::lane_target(s, lane).map_or(lane.line, |(from, _)| s.source[..from].bytes().filter(|b| *b == b'\n').count() + 1);
+                labels = labels.child(
+                    Button::new(("goto-lane", index)).small().ghost()
+                        .label(format!("{} · line {}", label.chars().take(32).collect::<String>(), line))
+                        .text_color(rgb(color))
+                        .on_click(cx.listener(move |app, _, window, cx| app.goto_lane(&id, window, cx))),
                 );
             }
+            source = source.child(labels);
+            let live_parts = model::const_lanes(s);
+            let selected = const_lanes.iter().chain(live_parts.iter()).find(|l| l.id == self.focused).and_then(|lane| model::lane_target(s, lane));
+            let mut code = gpui_kit::base::SelectableText::new(("score-source", self.source_reveal), s.source.clone())
+                .highlights(model::selected_source_highlights(s, cycle, "", selected));
+            if let Some((from,to)) = selected {
+                let scroll = self.source_scroll.clone();
+                code = code.reveal_range(from..to).on_reveal(move |line, window, _| {
+                    // Use the laid-out, wrapped line rather than an estimated
+                    // source-line height. Autoscroll does not reach this pane.
+                    let viewport = scroll.bounds();
+                    let offset = scroll.offset();
+                    scroll.set_offset(point(offset.x, (offset.y + viewport.top() + px(24.) - line.top()).min(px(0.))));
+                    window.refresh();
+                });
+            }
+            source = source.child(code);
         } else {
             source = source.child(if self.bridge.is_hosted() {
                 "Waiting for the owned runtime. Restart runtime after stopping playback."
@@ -1277,10 +1216,11 @@ impl Render for MusicApp {
             .gap_3()
             .p_3()
             .child(format!(
-                "CYCLE {cycle:.3} · {}",
+                "{} · {}",
+                set_cycle.map_or_else(||format!("CYCLE {cycle:.3}"),|set|format!("SET {set:.3} · SONG {cycle:.3}")),
                 s.as_ref().and_then(|s| s.transport.as_ref()).map_or(
                     "TRANSPORT UNAVAILABLE",
-                    |t| if t.paused { "PAUSED" } else { "PLAYING" }
+                    |t| if t.paused { if is_dj_scene {"STOPPED"}else{"PAUSED"} } else { "PLAYING" }
                 )
             ))
             .child(div().w(px(250.)).child(Input::new(&self.tempo)))

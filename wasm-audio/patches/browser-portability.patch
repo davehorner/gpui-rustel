@@ -1,3 +1,252 @@
+diff --git a/crates/audio/src/device.rs b/crates/audio/src/device.rs
+index 4d05d59..a5a3ba4 100644
+--- a/crates/audio/src/device.rs
++++ b/crates/audio/src/device.rs
+@@ -16,6 +16,7 @@ use callback::flag_stream_failure;
+ use callback::live_error_callback;
+ use callback::write_live_output;
+ use callback::write_output;
++pub use callback::HostedLiveRenderer;
+ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+ use std::sync::{Arc, OnceLock};
+ use std::time::{Duration, Instant};
+diff --git a/crates/audio/src/device/callback.rs b/crates/audio/src/device/callback.rs
+index 265a36d..26fd53c 100644
+--- a/crates/audio/src/device/callback.rs
++++ b/crates/audio/src/device/callback.rs
+@@ -2388,3 +2388,62 @@ mod tests {
+         );
+     }
+ }
++
++/// A render node for an embedding host's shared output callback. Construct it
++/// beside its producer endpoint, then move only this node to the callback.
++/// Scores, assets and generation changes stay on their producer threads.
++pub struct HostedLiveRenderer {
++    backend: LiveScalarBackend,
++    meters: LiveCallbackMeters,
++    gate: Arc<CallbackGate>,
++    shared: LiveShared,
++}
++impl HostedLiveRenderer {
++    /// Render bounded interleaved stereo through the ordinary Rustel callback.
++    pub fn render(&mut self, output: &mut [f32]) {
++        self.gate.render_or_silence(output, |out| {
++            write_live_output(&mut self.backend, &mut self.meters, out, 2, &self.shared);
++        });
++    }
++}
++impl LiveScalarDevice {
++    pub fn hosted_renderer(
++        sample_rate: u32,
++        initial_generation: u64,
++        samples: &[(crate::sample::SampleId, crate::sample::DecodedSample)],
++        options: LiveOutputOptions,
++    ) -> Result<(Self, HostedLiveRenderer), DevicePlaybackError> {
++        let buffer_frames = options
++            .buffer_preference()
++            .resolve(SILENT_BUFFER_FRAMES, AudioBufferRange::Unknown)
++            .map_err(|e| DevicePlaybackError::Unavailable(e.to_string()))?;
++        let shared = LiveShared::new(initial_generation);
++        let backend = PreparedLiveOutput::backend(&shared, sample_rate, options, samples)?;
++        let meters = LiveCallbackMeters::new(sample_rate, &shared.realtime_load);
++        let gate = Arc::new(CallbackGate::new());
++        let prepared = PreparedLiveOutput {
++            handle: OutputHandle::Silent(SilentHandle {
++                close: Arc::new(AtomicBool::new(false)),
++                join: None,
++                #[cfg(feature = "test-support")]
++                clock_hold: Arc::new(std::sync::atomic::AtomicU8::new(SILENT_CLOCK_RUNNING)),
++            }),
++            facts: AudioOutputFacts::new(
++                AudioHost::Silent,
++                SILENT_OUTPUT_NAME,
++                sample_rate,
++                2,
++                None,
++                buffer_frames,
++                Some(buffer_frames),
++            )
++            .with_buffer_preference(options.buffer_preference()),
++            gate: Arc::clone(&gate),
++            tripwire_baseline: tripwire::Violations::capture(),
++            backend_bytes: backend.prepared_bytes(),
++            backend: None,
++        };
++        let device = LiveScalarDevice::start_prepared(shared.clone(), options, prepared)?;
++        Ok((device, HostedLiveRenderer { backend, meters, gate, shared }))
++    }
++}
+diff --git a/crates/audio/src/device/stream.rs b/crates/audio/src/device/stream.rs
+index 0094ef5..62ecada 100644
+--- a/crates/audio/src/device/stream.rs
++++ b/crates/audio/src/device/stream.rs
+@@ -3668,6 +3668,33 @@ mod tests {
+         /// A stop fades an orbit routed to another output pair with the main
+         /// pair, also the output of a plugin chain on the orbit. The stopped
+         /// output then plays no routed audio.
++        #[cfg(feature = "test-support")]
++        #[test]
++        fn dj_deck_faders_isolate_and_mix_actual_pcm_on_one_device() {
++            let _tripwire_guard = tripwire_assertion_guard();
++            let render = |gains: [f32; 2]| {
++                let mut output = ManualLiveOutput::new(48_000, 7).unwrap();
++                for orbit in 0..2 {
++                    output.device().set_orbit_gain(orbit, gains[orbit]);
++                    let mut tone=resume_tone(0);tone.onset_id=orbit as u64+1;
++                    tone.freq_hz=0.;tone.synth=Some(crate::SynthSource::One);
++                    tone.gain=if orbit==0 {0.15}else{0.3};tone.controls.orbit=orbit as u8;
++                    tone.controls.envelope=crate::Envelope {attack_secs:0.001,decay_secs:0.,sustain:1.,release_secs:0.01};
++                    assert!(output.device().push(tone));
++                }
++                let mut pcm=[0f32;512];for _ in 0..4 {output.render(&mut pcm);}
++                pcm
++            };
++            let a=render([1.,0.]);let b=render([0.,1.]);
++            assert!(a.iter().any(|s|s.abs()>0.01));assert!(b.iter().any(|s|s.abs()>0.01));
++            for gains in [[0.,0.],[0.70710677,0.70710677],[0.2,0.8]] {
++                let actual=render(gains);
++                for ((actual,a),b) in actual.iter().zip(a).zip(b) {
++                    assert!((actual-(a*gains[0]+b*gains[1])).abs()<0.0001,"deck gains {gains:?} did not reach PCM");
++                }
++            }
++        }
++
+         #[cfg(feature = "test-support")]
+         #[test]
+         fn a_stop_fades_a_routed_orbit_and_leaves_it_silent() {
+diff --git a/crates/audio/src/meter.rs b/crates/audio/src/meter.rs
+index e7b588d..24d9a5e 100644
+--- a/crates/audio/src/meter.rs
++++ b/crates/audio/src/meter.rs
+@@ -214,7 +214,7 @@ impl MasterMeterShared {
+     /// UI bug cannot hand the callback a NaN or an eardrum-threatening factor.
+     pub fn set_gain(&self, gain: f32) {
+         let clamped = if gain.is_finite() {
+-            gain.clamp(0.0, 4.0)
++            gain.clamp(0.0, db_to_linear(64.0))
+         } else {
+             1.0
+         };
+@@ -734,14 +734,16 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn gain_is_clamped_into_a_survivable_range() {
++    fn master_gain_supports_64_db_and_clamps_invalid_values() {
+         let shared = MasterMeterShared::new();
+         shared.set_gain(f32::NAN);
+         assert_eq!(shared.gain(), 1.0);
+         shared.set_gain(-3.0);
+         assert_eq!(shared.gain(), 0.0);
+-        shared.set_gain(100.0);
+-        assert_eq!(shared.gain(), 4.0);
++        shared.set_gain(db_to_linear(64.0));
++        assert!((linear_to_db(shared.gain()) - 64.0).abs() < 0.001);
++        shared.set_gain(10000.0);
++        assert_eq!(shared.gain(), db_to_linear(64.0));
+         shared.set_gain(0.5);
+         assert_eq!(shared.gain(), 0.5);
+     }
+diff --git a/crates/cli/src/live.rs b/crates/cli/src/live.rs
+index c1e1d66..41ecb75 100644
+--- a/crates/cli/src/live.rs
++++ b/crates/cli/src/live.rs
+@@ -431,6 +431,19 @@ pub(super) fn apply_ui_discrete_control(
+     }
+ 
+     let (accepted, needs_requery, needs_restart, message) = match kind {
++        UiDiscreteControlKind::DjSeek {cycle}=>{
++            if cycle.is_finite() && (0.0..=16384.0).contains(&cycle) {
++                session.retime(clock_seconds,session.cps(),cycle);(true,true,false,None)
++            }else{(false,false,false,Some("invalid DJ cue position".into()))}
++        }
++        UiDiscreteControlKind::DjMix { gains } => {
++            let valid=gains.iter().all(|g|g.is_finite() && (0.0..=1.0).contains(g));
++            (valid,false,false,(!valid).then(||"invalid DJ mix".into()))
++        }
++        UiDiscreteControlKind::MasterGain { gain } => {
++            let valid = gain.is_finite() && (0.0..=rustel_audio::db_to_linear(64.0)).contains(&gain);
++            (valid, false, false, (!valid).then(|| "invalid master gain".into()))
++        }
+         UiDiscreteControlKind::LaneSolo { lane } => {
+             let changed = session.set_lane_solo(lane);
+             (true, changed, false, None)
+@@ -2235,6 +2248,8 @@ pub(super) fn play_live(
+                 }
+             }
+             for command in controls.drain_commands() {
++                let dj_mix=match command.kind {UiDiscreteControlKind::DjMix {gains}=>Some(gains),_=>None};
++                let master_gain = match command.kind { UiDiscreteControlKind::MasterGain { gain } => Some(gain), _ => None };
+                 let outcome = apply_ui_discrete_control(
+                     session,
+                     &ui_layout_delivery,
+@@ -2243,6 +2258,14 @@ pub(super) fn play_live(
+                     device.schedule_lead_seconds(),
+                     corrective_generation,
+                 );
++                if outcome.ack.as_ref().is_some_and(|ack|ack.ui_control_ack.accepted)
++                    && let Some(gains)=dj_mix {
++                    device.set_orbit_gain(0,gains[0]);device.set_orbit_gain(1,gains[1]);
++                }
++                if outcome.ack.as_ref().is_some_and(|ack| ack.ui_control_ack.accepted)
++                    && let Some(gain) = master_gain {
++                    device.set_master_gain(gain);
++                }
+                 if outcome.needs_requery {
+                     control_changed = true;
+                 }
+diff --git a/crates/cli/src/main.rs b/crates/cli/src/main.rs
+index 6d6dc95..e4e1d08 100644
+--- a/crates/cli/src/main.rs
++++ b/crates/cli/src/main.rs
+@@ -3467,6 +3467,14 @@ enum UiTransportAction {
+ #[derive(Clone, Debug, serde::Deserialize)]
+ #[serde(tag = "kind", rename_all = "snake_case")]
+ enum UiControlBody {
++    DjSeek { cycle:f64, generation:u64, source_revision:String, request:String },
++    DjMix { gains: [f32;2], generation:u64, source_revision:String, request:String },
++    MasterGain {
++        gain: f32,
++        generation: u64,
++        source_revision: String,
++        request: String,
++    },
+     Slider {
+         generation: u64,
+         source_revision: String,
+@@ -3520,6 +3528,9 @@ enum UiControlBody {
+ #[cfg(feature = "device-audio")]
+ #[derive(Clone, Debug, PartialEq)]
+ enum UiDiscreteControlKind {
++    DjSeek { cycle:f64 },
++    DjMix { gains: [f32;2] },
++    MasterGain { gain: f32 },
+     LaneSolo { lane: Option<u32> },
+     LaneMute { lane: u32, muted: bool },
+     LaneTranspose { lane: u32, semitones: i16 },
+@@ -3602,6 +3613,21 @@ impl UiControlWire {
+             return None;
+         }
+         match self.body {
++            UiControlBody::DjSeek {cycle,generation,source_revision,request}=>{
++                let command=UiDiscreteControl {kind:UiDiscreteControlKind::DjSeek {cycle},generation:Some(generation),source_revision:Some(source_revision),request:Some(request)};
++                command.wire_valid().then_some(ParsedUiControl::Discrete(command))
++            }
++            UiControlBody::DjMix { gains,generation,source_revision,request } => {
++                let command=UiDiscreteControl {kind:UiDiscreteControlKind::DjMix {gains},generation:Some(generation),source_revision:Some(source_revision),request:Some(request)};
++                command.wire_valid().then_some(ParsedUiControl::Discrete(command))
++            }
++            UiControlBody::MasterGain { gain, generation, source_revision, request } => {
++                let command = UiDiscreteControl {
++                    kind: UiDiscreteControlKind::MasterGain { gain },
++                    generation: Some(generation), source_revision: Some(source_revision), request: Some(request),
++                };
++                command.wire_valid().then_some(ParsedUiControl::Discrete(command))
++            }
+             UiControlBody::Slider {
+                 generation,
+                 source_revision,
 diff --git a/crates/core/Cargo.toml b/crates/core/Cargo.toml
 index 86153ff..e27bed8 100644
 --- a/crates/core/Cargo.toml
@@ -1957,7 +2206,7 @@ index e79045f..fda0428 100644
          .unwrap_or(0)
  }
 diff --git a/crates/runtime/src/ui_events.rs b/crates/runtime/src/ui_events.rs
-index 5ea9eec..2e5b90b 100644
+index 5ea9eec..687f3e1 100644
 --- a/crates/runtime/src/ui_events.rs
 +++ b/crates/runtime/src/ui_events.rs
 @@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1969,7 +2218,35 @@ index 5ea9eec..2e5b90b 100644
  
  use crate::ui_analysis::{
      UI_SCOPE_SAMPLES, UI_SPECTRUM_BINS, UiAudioAnalysisFrame, UiAudioAnalysisSet,
-@@ -338,6 +338,8 @@ impl UiVisual {
+@@ -53,6 +53,8 @@ pub const UI_LAYOUT_PROTOCOL_VERSION: u16 = 2;
+ /// A score can request several independent inline painters, but the layout
+ /// snapshot must remain cheap for an editor to replace atomically.
+ pub const MAX_UI_LAYOUT_VISUALS: usize = 64;
++/// Global Foxy views have no audio tap and are virtualized by the editor.
++pub const MAX_UI_LAYOUT_PAINTERS: usize = 1024;
+ 
+ /// Interactive score controls are source-bound like painters and use the same
+ /// deliberately small per-layout ceiling. A client may redraw or replace the
+@@ -69,7 +71,7 @@ pub const UI_CONTROL_ACK_PROTOCOL_VERSION: u16 = 1;
+ pub const MAX_UI_LAYOUT_OPTIONS_BYTES: usize = 4 * 1024;
+ 
+ /// Maximum mini-notation leaf ranges in one installed score layout.
+-pub const MAX_UI_LAYOUT_MINI_LOCATIONS: usize = 4 * 1024;
++pub const MAX_UI_LAYOUT_MINI_LOCATIONS: usize = 8 * 1024;
+ 
+ /// Generated IDs and canonical kinds are small; explicit caps also keep a
+ /// deserialized untrusted record bounded before an editor uses either as a key.
+@@ -226,7 +228,8 @@ impl UiLayout {
+         }
+         validate_source_revision(&self.source_revision)
+             .map_err(|_| UiLayoutValidationError::InvalidSourceRevision)?;
+-        if self.visuals.len() > MAX_UI_LAYOUT_VISUALS {
++        if self.visuals.len() > MAX_UI_LAYOUT_PAINTERS
++            || self.visuals.iter().filter(|v|v.kind != "all_foxy").count() > MAX_UI_LAYOUT_VISUALS {
+             return Err(UiLayoutValidationError::TooManyVisuals(self.visuals.len()));
+         }
+         if self.sliders.len() > MAX_UI_LAYOUT_SLIDERS {
+@@ -338,6 +341,8 @@ impl UiVisual {
                      | "pitchwheel"
                      | "spectrum"
                      | "video"
@@ -1978,7 +2255,16 @@ index 5ea9eec..2e5b90b 100644
                      | "markcss"
              )
          {
-@@ -2170,16 +2172,16 @@ impl UiEventSink {
+@@ -442,7 +447,7 @@ impl fmt::Display for UiLayoutValidationError {
+             }
+             Self::TooManyVisuals(count) => write!(
+                 formatter,
+-                "UI layout has {count} visuals; maximum is {MAX_UI_LAYOUT_VISUALS}"
++                "UI layout has {count} visuals; budget is {MAX_UI_LAYOUT_VISUALS} tagged painters and {MAX_UI_LAYOUT_PAINTERS} total"
+             ),
+             Self::TooManySliders(count) => write!(
+                 formatter,
+@@ -2170,16 +2175,16 @@ impl UiEventSink {
      /// pipe never blocks shutdown. Returns true when the writer ends within
      /// `grace` without a panic. A writer that still runs at the deadline is
      /// left detached to end on its own.
@@ -1999,7 +2285,7 @@ index 5ea9eec..2e5b90b 100644
          }
          match self.worker.take() {
              Some(worker) => worker.join().is_ok(),
-@@ -2382,7 +2384,7 @@ mod tests {
+@@ -2382,7 +2387,7 @@ mod tests {
      use super::*;
      use rustel_fraction::Fraction;
      use std::sync::{Condvar, Mutex};
@@ -2008,7 +2294,7 @@ index 5ea9eec..2e5b90b 100644
  
      #[derive(Clone, Default)]
      struct SharedWriter(Arc<Mutex<Vec<u8>>>);
-@@ -3756,13 +3758,13 @@ unknown(slider(440, 20, 20000));"#;
+@@ -3756,13 +3761,13 @@ unknown(slider(440, 20, 20000));"#;
              .recv_timeout(Duration::from_secs(1))
              .expect("writer did not attempt output");
  
@@ -2024,7 +2310,7 @@ index 5ea9eec..2e5b90b 100644
                  "audio slot stayed connected after writer failure"
              );
              std::thread::yield_now();
-@@ -3777,7 +3779,7 @@ unknown(slider(440, 20, 20000));"#;
+@@ -3777,7 +3782,7 @@ unknown(slider(440, 20, 20000));"#;
          assert_eq!(sink.try_send(envelope()), UiEventSendStatus::Queued);
  
          let grace = Duration::from_secs(5);
@@ -2166,7 +2452,7 @@ index 85d6c27..34eeba3 100644
 +[target.'cfg(target_arch = "wasm32")'.dependencies]
 +web-sys = { version = "0.3", features = ["Window", "Storage"] }
 diff --git a/crates/studio/src/app.rs b/crates/studio/src/app.rs
-index 8bca756..44ef188 100644
+index 8bca756..c510507 100644
 --- a/crates/studio/src/app.rs
 +++ b/crates/studio/src/app.rs
 @@ -71,7 +71,7 @@ use std::path::PathBuf;
@@ -2265,7 +2551,7 @@ index 8bca756..44ef188 100644
                  }
              }
  
-@@ -3645,3 +3651,349 @@ mod tests {
+@@ -3645,3 +3651,400 @@ mod tests {
          }
      }
  }
@@ -2337,6 +2623,15 @@ index 8bca756..44ef188 100644
 +    pub fn source(&self) -> String {
 +        self.app.editor().source()
 +    }
++    /// Navigate without editing or evaluating the draft; byte offsets are
++    /// checked by the editor before scrolling the selection into view.
++    pub fn goto_source_range(&mut self, from: usize, to: usize) -> Result<(), String> {
++        use crate::editor::{ByteOffset, Selection};
++        self.app.editor_mut().set_selection(Selection::range(ByteOffset(from), ByteOffset(to))).map_err(|e| e.to_string())?;
++        self.app.editor_mut().reveal_selection();
++        self.app.dirty_frame = true;
++        Ok(())
++    }
 +    pub fn state(&self) -> String {
 +        self.app.scenes.browser_state()
 +    }
@@ -2359,6 +2654,10 @@ index 8bca756..44ef188 100644
 +        self.app
 +            .handle_terminal_event(event)
 +            .map_err(|e| e.to_string())
++    }
++    /// Read-only log commands must be delivered as keys, not text pastes.
++    pub fn log_focused(&self) -> bool {
++        self.app.focus == Focus::Panel(PanelKind::Log)
 +    }
 +    pub fn commands(&mut self) -> String {
 +        self.app.flush_pending_evaluation();
@@ -2520,6 +2819,26 @@ index 8bca756..44ef188 100644
 +    }
 +    /// A programmatic draft edit bypasses App's auto-evaluate path but retains undo.
 +    #[cfg(feature = "external-host")]
++    pub fn host_scene_audible(&mut self,name:&str){
++        self.app.audible_scene=self.app.scenes.scenes().iter().find(|s|s.name()==name).map(|s|s.id);
++    }
++    #[cfg(feature = "external-host")]
++    pub fn host_scene_named(&mut self,name:&str)->Result<(),String>{
++        let index=self.app.scenes.scenes().iter().position(|s|s.name()==name).ok_or("Unknown scene")?;
++        self.app.select_scene(index);Ok(())
++    }
++    #[cfg(feature = "external-host")]
++    pub fn host_scene_import(&mut self,name:&str,source:&str)->Result<(),String>{
++        if !self.app.scenes.scenes().iter().any(|s|s.name()==name){self.app.scenes.host_append(name,source)?;self.app.dirty_frame=true;}
++        Ok(())
++    }
++    /// Select an existing scene for editing without evaluating or launching it.
++    #[cfg(feature = "external-host")]
++    pub fn host_scene_select(&mut self, id: u64) -> Result<(), String> {
++        let index=self.app.scenes.scenes().iter().position(|s|s.id.0==id).ok_or("Unknown Studio scene")?;
++        self.app.select_scene(index);Ok(())
++    }
++    #[cfg(feature = "external-host")]
 +    pub fn host_set_draft(&mut self, source: &str) -> Result<(), String> {
 +        use crate::editor::{ByteOffset, Command, HistoryMoment, MemoryClipboard};
 +        if self.app.pending_evaluation.is_some() || !self.app.inflight.is_empty() || self.app.auto_evaluate_due {
@@ -2577,7 +2896,25 @@ index 8bca756..44ef188 100644
 +        Ok(())
 +    }
 +    pub fn host_foxy_regions(&self) -> Vec<crate::visuals::FoxyRegion> {
-+        self.app.visual.foxy_regions.borrow().clone()
++        self.app.visual.foxy_regions.borrow().iter().cloned().map(|mut region| {
++            let mut pieces = vec![Rect::new(region.x, region.y, region.width, region.height)];
++            for cover in self.app.visual.foxy_chrome.borrow().iter() {
++                pieces = pieces.into_iter().flat_map(|piece| {
++                    let cut = piece.intersection(*cover);
++                    if cut.is_empty() { return vec![piece]; }
++                    [Rect::new(piece.x,piece.y,piece.width,cut.y-piece.y),
++                     Rect::new(piece.x,cut.bottom(),piece.width,piece.bottom()-cut.bottom()),
++                     Rect::new(piece.x,cut.y,cut.x-piece.x,cut.height),
++                     Rect::new(cut.right(),cut.y,piece.right()-cut.right(),cut.height)]
++                        .into_iter().filter(|r| !r.is_empty()).collect()
++                }).collect();
++            }
++            region.clips = pieces.into_iter().map(|r| [r.x-region.x,r.y-region.y,r.width,r.height]).collect();
++            region
++        }).collect()
++    }
++    pub fn host_foxy_interactive(&self) -> bool {
++        self.app.menu.is_none() && self.app.front_panel().is_none_or(|panel| panel == PanelKind::Log)
 +    }
 +    pub fn render(&mut self, width: u16, height: u16) -> Result<ratatui::buffer::Buffer, String> {
 +        self.app.visual.foxy_regions.borrow_mut().clear();
@@ -2888,6 +3225,31 @@ index c8fffcc..ecb34d7 100644
          }
  
          /// The chrome switches lead the Options menu, ticked while their rows are
+diff --git a/crates/studio/src/app/mixer.rs b/crates/studio/src/app/mixer.rs
+index 39567ab..116c135 100644
+--- a/crates/studio/src/app/mixer.rs
++++ b/crates/studio/src/app/mixer.rs
+@@ -55,7 +55,7 @@ const ORBIT_FADER_DB: std::ops::RangeInclusive<f32> = -60.0..=12.0;
+ const INPUT_FADER_DB: std::ops::RangeInclusive<f32> = -60.0..=48.0;
+ 
+ /// The master's fader ends where the footer's scale does.
+-const MASTER_FADER_CEILING_DB: f32 = 6.0;
++const MASTER_FADER_CEILING_DB: f32 = super::super::meter::MAX_GAIN_DB;
+ 
+ /// One press of a fader key.
+ pub(super) const FADER_KEY_STEP_DB: f32 = 1.0;
+@@ -2501,9 +2501,9 @@ mod tests {
+             // An orbit is a meter, so its strip says so rather than moving.
+             assert!(app.scroll_mixer_panel(strip_x(orbit_one), row, -1.0));
+             assert!(app.status.contains("is a meter"), "{}", app.status);
+-            // The master's press is on the footer's scale: the top row is +6.
++            // The master's press is on the footer's scale: the top row is the maximum master boost.
+             assert!(app.click_mixer_panel(strip_x(master), top));
+-            assert_eq!(app.master.gain_db(), 6.0);
++            assert_eq!(app.master.gain_db(), crate::meter::MAX_GAIN_DB);
+             // The label and the readout rows choose a strip and move nothing.
+             app.mixer.input_gain_db = 3.0;
+             assert!(app.click_mixer_panel(strip_x(input), desk.y));
 diff --git a/crates/studio/src/app/panes.rs b/crates/studio/src/app/panes.rs
 index 5baf0ce..21ede33 100644
 --- a/crates/studio/src/app/panes.rs
@@ -2944,7 +3306,7 @@ index 4467027..e843fcc 100644
  use super::StudioSnapshot;
  
 diff --git a/crates/studio/src/app/render.rs b/crates/studio/src/app/render.rs
-index 64bbd08..e2aaa6f 100644
+index 64bbd08..8138865 100644
 --- a/crates/studio/src/app/render.rs
 +++ b/crates/studio/src/app/render.rs
 @@ -689,7 +689,13 @@ impl App {
@@ -2962,7 +3324,15 @@ index 64bbd08..e2aaa6f 100644
          let input_device = snapshot
              .and_then(|value| value.input_device.as_deref())
              .map(|input| self.device_name_for(input, true));
-@@ -2167,7 +2173,7 @@ mod tests {
+@@ -1368,6 +1374,7 @@ impl App {
+         #[cfg(not(feature = "hydra"))]
+         let theme_native_visible = true;
+         let chrome_rects = self.chrome_rects(menus, overlays);
++        *self.visual.foxy_chrome.borrow_mut() = chrome_rects.clone();
+         let selection_cells = self.selected_cells(maps);
+         // A sounding event's highlight is the top layer: the picture does
+         // not run through it.
+@@ -2167,7 +2174,7 @@ mod tests {
          use crate::app::tests::support;
          use ratatui::{Terminal, backend::TestBackend};
          use std::sync::Arc;
@@ -3223,8 +3593,23 @@ index a7dda4a..dcdb60b 100644
 +        Ok(())
 +    }
 +}
+diff --git a/crates/studio/src/editor/layout.rs b/crates/studio/src/editor/layout.rs
+index e2ae05f..c28371d 100644
+--- a/crates/studio/src/editor/layout.rs
++++ b/crates/studio/src/editor/layout.rs
+@@ -12,8 +12,8 @@ use super::document::{ByteOffset, Document, DocumentError, EditShape, Revision};
+ use super::selection::map_offset_shapes;
+ 
+ pub const DEFAULT_TAB_WIDTH: u8 = 4;
+-pub const MAX_VIRTUAL_ROWS: usize = 64;
+-pub const MAX_VIRTUAL_ROW_HEIGHT: u16 = 32;
++pub const MAX_VIRTUAL_ROWS: usize = 1024;
++pub const MAX_VIRTUAL_ROW_HEIGHT: u16 = 96;
+ pub const MAX_TOTAL_VIRTUAL_HEIGHT: usize = 512;
+ const MAX_RENDERED_GRAPHEME_BYTES: usize = 256;
+ const HORIZONTAL_CHECKPOINT_BYTES: usize = 4 * 1024;
 diff --git a/crates/studio/src/engine.rs b/crates/studio/src/engine.rs
-index cb7d29a..0f85506 100644
+index cb7d29a..a28c7d6 100644
 --- a/crates/studio/src/engine.rs
 +++ b/crates/studio/src/engine.rs
 @@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
@@ -3261,6 +3646,15 @@ index cb7d29a..0f85506 100644
      /// Host default; an explicit accepted score setting takes precedence.
      pub fn set_max_polyphony(&self, voices: usize) {
          self.max_polyphony.store(
+@@ -891,7 +902,7 @@ impl StudioMasterBus {
+     /// Interface side: move the fader.
+     pub fn set_gain(&self, gain: f32) {
+         let gain = if gain.is_finite() {
+-            gain.clamp(0.0, 4.0)
++            gain.clamp(0.0, rustel_audio::db_to_linear(64.0))
+         } else {
+             1.0
+         };
 diff --git a/crates/studio/src/engine/evaluation.rs b/crates/studio/src/engine/evaluation.rs
 index 6d2b1ae..fad03f3 100644
 --- a/crates/studio/src/engine/evaluation.rs
@@ -3710,7 +4104,7 @@ index cab190a..6c77929 100644
  use ratatui::{
      buffer::Buffer,
 diff --git a/crates/studio/src/meter.rs b/crates/studio/src/meter.rs
-index ecef198..9d84ada 100644
+index ecef198..af9d3f0 100644
 --- a/crates/studio/src/meter.rs
 +++ b/crates/studio/src/meter.rs
 @@ -5,7 +5,7 @@
@@ -3722,6 +4116,22 @@ index ecef198..9d84ada 100644
  
  use ratatui::buffer::Buffer;
  use ratatui::layout::Rect;
+@@ -16,13 +16,13 @@ use rustel_audio::{MasterLevels, SILENCE_LUFS, db_to_linear, linear_to_db};
+ use super::theme::{Theme, mix};
+ 
+ /// Loudest level the fader can reach, in dB.
+-pub const MAX_GAIN_DB: f32 = 6.0;
++pub const MAX_GAIN_DB: f32 = 64.0;
+ /// Quietest fader position before it snaps to silence.
+ pub const MIN_GAIN_DB: f32 = -60.0;
+ /// Bottom of the meter scale.
+ const FLOOR_DB: f32 = -60.0;
+ /// Top of the meter scale.
+-const CEILING_DB: f32 = 6.0;
++const CEILING_DB: f32 = MAX_GAIN_DB;
+ /// Where the scale changes resolution. A mixing meter spends most of its
+ /// travel on the top twenty decibels, where mix decisions actually happen.
+ const KNEE_DB: f32 = -20.0;
 @@ -557,7 +557,7 @@ mod tests {
      fn a_muted_master_says_so_where_it_would_say_master() {
          use ratatui::widgets::Widget;
@@ -3749,7 +4159,35 @@ index ecef198..9d84ada 100644
          assert!(master.set_gain_db(-6.0));
          let heard = master.gain();
          assert!(heard > 0.0);
-@@ -926,7 +926,7 @@ mod reduction_row_tests {
+@@ -738,20 +738,16 @@ mod tests {
+                 .map(|cell| cell.symbol())
+                 .collect::<String>()
+         };
+-        // The cap is a background blend of the meter colour and the cap
+-        // colour, not a glyph. It is the one cell on the meter's row with
+-        // a background that no other cell has.
++        // Locate the blended handle rather than assuming every other
++        // background color occupies multiple cells on this wider dB scale.
+         let bar = MasterDock::geometry(area).expect("the dock has a bar");
+         let bg = |x: u16, y: u16| buffer.cell((x, y)).unwrap().style().bg;
++        let travel = f32::from(bar.width.saturating_sub(1).max(1));
++        let column = (scale_position(state.gain_db()) * travel).round();
++        let behind = level_color(scale_decibels(column / travel), &theme);
++        let handle = mix(behind, theme.meter.fader, super::super::theme::FADER_HANDLE_OPACITY);
+         let capped: Vec<u16> = (bar.x..bar.right())
+-            .filter(|x| {
+-                let here = bg(*x, bar.y);
+-                here != Some(theme.meter.fader)
+-                    && (bar.x..bar.right())
+-                        .filter(|other| bg(*other, bar.y) == here)
+-                        .count()
+-                        == 1
+-            })
++            .filter(|x| bg(*x, bar.y) == Some(handle))
+             .collect();
+         assert_eq!(capped.len(), 1, "one cell, no wider than its meter");
+         assert!(
+@@ -926,7 +922,7 @@ mod reduction_row_tests {
          use crate::keybinds::{BindAction, KeyCombo, Keybinds, Reach};
          use ratatui::widgets::Widget;
          let theme = super::super::theme::Theme::default();
@@ -3758,7 +4196,7 @@ index ecef198..9d84ada 100644
          let draw = |keybinds: &Keybinds, width| {
              let area = ratatui::layout::Rect::new(0, 0, width, 2);
              let mut buffer = ratatui::buffer::Buffer::empty(area);
-@@ -934,7 +934,7 @@ mod reduction_row_tests {
+@@ -934,7 +930,7 @@ mod reduction_row_tests {
                  keybinds,
                  state: &master,
                  theme: &theme,
@@ -4030,10 +4468,21 @@ index 477122c..65381a6 100644
              .write(true)
              .open(&path)
 diff --git a/crates/studio/src/scenes.rs b/crates/studio/src/scenes.rs
-index 3bdc19e..596dee1 100644
+index 3bdc19e..b49ac4f 100644
 --- a/crates/studio/src/scenes.rs
 +++ b/crates/studio/src/scenes.rs
-@@ -766,6 +766,26 @@ pub struct SceneSet {
+@@ -35,7 +35,10 @@ use super::prebake::PrebakeScope;
+ use rustel_runtime::ui_events::source_revision;
+ 
+ /// Scenes a set may hold. Sixteen is what a pad controller offers a hand.
++#[cfg(not(feature = "external-host"))]
+ pub const MAX_SCENES: usize = 16;
++#[cfg(feature = "external-host")]
++pub const MAX_SCENES: usize = 32;
+ /// Files the studio treats as scenes.
+ pub const SCENE_EXTENSION: &str = "strudel";
+ /// The project file beside a set's scores.
+@@ -766,6 +769,34 @@ pub struct SceneSet {
  }
  
  impl SceneSet {
@@ -4057,10 +4506,18 @@ index 3bdc19e..596dee1 100644
 +        }
 +        self.directory = directory;
 +    }
++    #[cfg(feature = "external-host")]
++    pub(crate) fn host_append(&mut self,name:&str,source:&str)->Result<SceneId,String>{
++        if self.score_count()>=MAX_SCENES{return Err("Scene set is full".into());}
++        if name.is_empty() || name.len()>128 || name.contains(['/', '\\']){return Err("Invalid scene name".into());}
++        let id=SceneId(self.next_id);
++        let scene=Scene::new(id,SceneKind::Score,self.directory.join(format!("{name}.strudel")),source,false).map_err(|e|e.to_string())?;
++        self.scenes.push(scene);self.next_id+=1;Ok(id)
++    }
      fn empty(directory: PathBuf) -> Self {
          Self {
              directory,
-@@ -786,6 +806,45 @@ impl SceneSet {
+@@ -786,6 +817,45 @@ impl SceneSet {
          }
      }
  
@@ -4106,7 +4563,7 @@ index 3bdc19e..596dee1 100644
      /// What became of this set's unreadable set file. Returns it on the
      /// first call only. The state itself stays: a stranded file must keep
      /// refusing writes.
-@@ -1427,11 +1486,14 @@ impl SceneSet {
+@@ -1427,11 +1497,14 @@ impl SceneSet {
      fn create_at(&mut self, source: &str, path: PathBuf) -> Result<SceneId, SceneError> {
          // The folder mirrors the strip: a scene exists on disk from the
          // moment it exists on screen.
@@ -4550,10 +5007,26 @@ index 92cea12..4aaa94d 100644
                  },
                  strip,
 diff --git a/crates/studio/src/view/source.rs b/crates/studio/src/view/source.rs
-index 84a99cb..a9d481b 100644
+index 84a99cb..7c556bf 100644
 --- a/crates/studio/src/view/source.rs
 +++ b/crates/studio/src/view/source.rs
-@@ -555,6 +555,15 @@ fn render_clipped_visual(
+@@ -303,6 +303,7 @@ impl Widget for EditorPane<'_> {
+             );
+             if let Some((kind, slot, options)) = visuals.get(id).copied() {
+                 render_clipped_visual(
++                    id,
+                     kind,
+                     slot,
+                     options,
+@@ -534,6 +535,7 @@ impl NextUnassigned {
+ /// its amplitude, so the whole picture would jump as the caret moved.
+ #[allow(clippy::too_many_arguments)]
+ fn render_clipped_visual(
++    id: &str,
+     kind: &str,
+     slot: Option<u8>,
+     options: &str,
+@@ -555,6 +557,17 @@ fn render_clipped_visual(
          Style::default().bg(background).fg(theme.foreground),
      );
      let parsed = VisualOptions::parse(options);
@@ -4561,14 +5034,32 @@ index 84a99cb..a9d481b 100644
 +    // layer at (0,0) used to keep 2D geometry stable while scrolling.
 +    if matches!(kind, "foxy" | "all_foxy") && parsed.text("mode") == Some("3d") && settings::animation() {
 +        visual.foxy_regions.borrow_mut().push(crate::visuals::FoxyRegion {
++            id: id.to_owned(),
 +            x: visible_area.x, y: visible_area.y,
 +            width: visible_area.width, height: visible_area.height,
 +            slot, all: kind == "all_foxy",
++            clips: Vec::new(),
 +        });
 +    }
      if !settings::animation() {
          layer.set_string(
              full_area.x,
+@@ -999,6 +1012,7 @@ mod tests {
+         ] {
+             let mut buffer = Buffer::empty(Rect::new(0, 0, 40, 3));
+             render_clipped_visual(
++                "test-view",
+                 kind,
+                 None,
+                 "",
+@@ -1045,6 +1059,7 @@ mod tests {
+         // top of the pane, so eight of them show, well down the screen.
+         let visible = Rect::new(9, 7, 40, 8);
+         render_clipped_visual(
++            "test-spiral",
+             "spiral",
+             None,
+             "",
 diff --git a/crates/studio/src/vim_config.rs b/crates/studio/src/vim_config.rs
 index 07f4e40..332b359 100644
 --- a/crates/studio/src/vim_config.rs
@@ -4584,7 +5075,7 @@ index 07f4e40..332b359 100644
  use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
  
 diff --git a/crates/studio/src/visuals.rs b/crates/studio/src/visuals.rs
-index 29d5906..1e10cf4 100644
+index 29d5906..ff1de42 100644
 --- a/crates/studio/src/visuals.rs
 +++ b/crates/studio/src/visuals.rs
 @@ -11,7 +11,7 @@
@@ -4596,14 +5087,16 @@ index 29d5906..1e10cf4 100644
  
  use ratatui::buffer::Buffer;
  use ratatui::layout::Rect;
-@@ -48,9 +48,17 @@ impl ClockAnchor {
+@@ -48,9 +48,20 @@ impl ClockAnchor {
      }
  }
  
 +#[derive(Clone, Debug, serde::Serialize)]
 +pub struct FoxyRegion {
++    pub id: String,
 +    pub x: u16, pub y: u16, pub width: u16, pub height: u16,
 +    pub slot: Option<u8>, pub all: bool,
++    pub clips: Vec<[u16; 4]>,
 +}
 +
  /// Revision-gated visual state owned entirely by the UI thread.
@@ -4611,10 +5104,11 @@ index 29d5906..1e10cf4 100644
  pub struct VisualState {
 +    /// Visible cell rectangles for hosts embedding the shared Nightshade stage.
 +    pub foxy_regions: std::cell::RefCell<Vec<FoxyRegion>>,
++    pub foxy_chrome: std::cell::RefCell<Vec<Rect>>,
      layout: Option<UiLayout>,
      /// The text of the score of `layout`, when the studio knows it: see
      /// [`Self::install_layout_of`].
-@@ -1649,6 +1657,7 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
+@@ -1649,6 +1660,7 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
          "pianoroll" | "punchcard" => {
              PianoRoll::new(&request, RollPreset::PianoRoll).render(area, buffer)
          }
@@ -4622,7 +5116,7 @@ index 29d5906..1e10cf4 100644
          "wordfall" => PianoRoll::new(&request, RollPreset::Wordfall).render(area, buffer),
          "spiral" => Spiral::new(&request).render(area, buffer),
          "pitchwheel" => PitchWheel::new(&request).render(area, buffer),
-@@ -1665,6 +1674,106 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
+@@ -1665,6 +1677,106 @@ pub fn render(request: VisualRequest<'_>, area: Rect, buffer: &mut Buffer) {
      }
  }
  
@@ -4729,7 +5223,7 @@ index 29d5906..1e10cf4 100644
  /// Say in the painter's own band why it drew nothing. A stage painter
  /// writes nothing: its note would sit behind the score.
  fn note(request: &VisualRequest<'_>, buffer: &mut Buffer, area: Rect, message: &str) {
-@@ -6102,7 +6211,7 @@ mod tests {
+@@ -6102,7 +6214,7 @@ mod tests {
          let frozen = visual.frozen_at;
          let held = visual.current_clock().unwrap();
          let (_, draining_later, _) = visual
@@ -4738,7 +5232,7 @@ index 29d5906..1e10cf4 100644
              .unwrap();
          assert!(
              draining_later > held.1,
-@@ -6384,7 +6493,7 @@ mod tests {
+@@ -6384,7 +6496,7 @@ mod tests {
          let first_wall = Instant::now();
          assert!(visual.install_snapshot_clock_at(&first_snapshot, first_wall));
          assert_eq!(
@@ -4747,7 +5241,7 @@ index 29d5906..1e10cf4 100644
              Some((12.0, 5.0, 0.5))
          );
  
-@@ -6432,10 +6541,10 @@ mod tests {
+@@ -6432,10 +6544,10 @@ mod tests {
              score_engine: None,
              audio_memory: None,
          };
@@ -4969,7 +5463,7 @@ index bc01d71..b3d6b1e 100644
  oxc_ast = "0.144.0"
  oxc_ast_visit = "0.144.0"
 diff --git a/crates/transpiler/src/lib.rs b/crates/transpiler/src/lib.rs
-index ccbf7d9..3be7c2c 100644
+index ccbf7d9..0d98027 100644
 --- a/crates/transpiler/src/lib.rs
 +++ b/crates/transpiler/src/lib.rs
 @@ -383,7 +383,9 @@ impl OrdinaryStringLiteralRanges {
@@ -5009,6 +5503,24 @@ index ccbf7d9..3be7c2c 100644
      "markcss",
  ];
  
+@@ -1343,7 +1357,7 @@ pub fn call_form(name: &str) -> CallForm {
+             .map(|name| (name, CallForm::Other));
+         // `markcss` styles the text and draws in no slot.
+         let widgets = VISUAL_WIDGET_METHODS.iter().map(|name| {
+-            let slot = *name != "markcss";
++            let slot = !matches!(*name, "markcss" | "_all_foxy");
+             (*name, CallForm::Widget { slot })
+         });
+         let mut named: Vec<_> = other
+@@ -2763,7 +2777,7 @@ fn transpile_here(source: &str, options: &TranspileOptions) -> TranspileOutput {
+     let mut visual_slot = 0usize;
+     for widget in &mut widgets {
+         if !widget.widget_type.starts_with(ALL_VISUAL_WIDGET_PREFIX)
+-            && widget.widget_type != "markcss"
++            && !matches!(widget.widget_type.as_str(), "markcss" | "_all_foxy")
+             && VISUAL_WIDGET_METHODS.contains(&widget.widget_type.as_str())
+         {
+             widget.visual_slot = u8::try_from(visual_slot).ok();
 @@ -3744,8 +3758,10 @@ fn collect_widgets(
                  label: None,
              };

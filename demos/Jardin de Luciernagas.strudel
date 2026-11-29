@@ -1,0 +1,11 @@
+// JARDIN DE LUCIERNAGAS — a little nocturnal clockwork garden.
+// 104 BPM. Every const is a dancer; no downloaded samples required.
+setcpm(104/4)
+const raices = note("<[d2 ~ a2 d3 ~ a2 c3 a2] [bb1 ~ f2 bb2 ~ f2 a2 f2] [g1 ~ d2 g2 ~ d2 f2 d2] [a1 ~ e2 a2 ~ g2 e2 cs2]>").s("sine").gain(.19).release(.16)
+const petalos = note("<[d4,f4,a4] [bb3,d4,f4] [g3,bb3,d4] [a3,cs4,e4]>").s("triangle").struct("x ~ ~ x ~ x ~ ~").gain(.065).attack(.008).decay(.15).sustain(.12).release(.2).pan(-.3)
+const luciernagas = note("<[a5 ~ f5 e5 d5 ~ a4 c5] [f5 ~ d5 c5 bb4 ~ a4 f4] [d5 ~ bb4 a4 g4 ~ d5 f5] [e5 ~ cs5 e5 a5 g5 e5 ~]>").s("sine").gain(.08).attack(.004).decay(.12).sustain(.04).release(.23).delay(.16).room(.22).pan(.27)
+const reloj = note("a6 ~ a6 ~ a6 a6 ~ a6").s("triangle").gain(".018 .01 .025 .01 .018 .012 .01 .028").decay(.025).sustain(0).release(.025)
+$: raices
+$: petalos
+$: luciernagas
+$: reloj._scope({height:4})

@@ -14,6 +14,26 @@ mod named_part_tests {
     use super::*;
 
     #[test]
+    fn const_projection_omits_empty_parent_and_preserves_one_color_and_target() {
+        let parts=["bass","keys"].map(|name|NamedPart{name:name.into(),color:named_color(name),helper:false});
+        let source=Snapshot{lanes:vec![Lane{id:"#0".into(),parts:parts.to_vec(),..Default::default()}],events:serde_json::from_value(serde_json::json!([
+            {"id":1,"lane":"#0","part":"bass","part_color":[1,2,3],"cycle":0,"duration":1,"pitch":48,"sound":"sine","gain":0.2},
+            {"id":2,"lane":"#0","part":"keys","part_color":[4,5,6],"cycle":0,"duration":1,"pitch":60,"sound":"triangle","gain":0.2}
+        ])).unwrap(),..Default::default()};
+        let expanded=source.visual_lanes(&["#0".into()], "");
+        assert_eq!(expanded.lanes.len(),2,"no arrangement-only fox or track");
+        for (lane,event) in expanded.lanes.iter().zip(&expanded.events){
+            assert_eq!(virtual_parent(&lane.id),Some(("#0",event.part.as_str())));
+            assert_eq!(event.lane,lane.id);
+            assert_eq!(event.part_color,lane.parts[0].color);
+        }
+        let selected=source.visual_lanes(&[],&expanded.lanes[1].id);
+        assert_eq!(selected.lanes.len(),1);
+        assert_eq!(selected.events.len(),1);
+        assert_eq!(selected.events[0].part,"keys");
+    }
+
+    #[test]
     fn block_glyphs_distinguish_notes_from_unpitched_hits() {
         assert_eq!(note_glyph(Some(60.0)), "C4");
         assert_eq!(note_glyph(Some(61.0)), "C#4");
@@ -354,6 +374,9 @@ pub struct Definition {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Snapshot {
+    /// Latest post-mix output peak when the host exposes a shared mixer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_peak: Option<f32>,
     #[serde(default)]
     pub definitions: Vec<Definition>,
     #[serde(default)]
@@ -474,25 +497,34 @@ impl Snapshot {
     pub fn visual_lanes(&self, expanded: &[String], selected: &str) -> Self {
         let mut output = self.clone();
         output.lanes.clear();
+        let selected_part = virtual_parent(selected);
+        let parent = selected_part.map_or(selected, |(parent, _)| parent);
         let mut destinations = std::collections::BTreeMap::new();
-        for lane in self.lanes.iter().filter(|l| selected.is_empty() || l.id == selected).take(64) {
+        for lane in self.lanes.iter().filter(|l| parent.is_empty() || l.id == parent).take(64) {
             let mut core = lane.clone();
-            core.parts.retain(|p|!p.helper);
-            let open = expanded.contains(&lane.id) && !core.parts.is_empty();
+            core.parts.retain(|p| !p.helper);
+            let open = (expanded.contains(&lane.id) || selected_part.is_some()) && !core.parts.is_empty();
             core.label = format!("{} line {} / {}", if core.parts.is_empty() { "·" } else if open { "−" } else { "+" }, lane.line, lane.display_name());
-            output.lanes.push(core);
+            // An expanded parent represents only notes without a named child.
+            // Empty arrangement lanes must not produce extra foxes or labels.
+            let unnamed = self.events.iter().any(|e| e.lane == lane.id && !core.parts.iter().any(|p| p.name == e.part));
+            if selected_part.is_none() && (!open || unnamed) { output.lanes.push(core); }
             if open {
-                for part in lane.parts.iter().filter(|p|!p.helper).take(64) {
+                for part in lane.parts.iter().filter(|p| !p.helper && selected_part.is_none_or(|(_, name)| name == p.name)).take(64) {
                     if output.lanes.len() >= 256 { break; }
                     let id = virtual_id(&lane.id, &part.name);
-                    destinations.insert((lane.id.clone(), part.name.clone()), id.clone());
-                    output.lanes.push(Lane { id, label: format!("  ↳ {}{}", part.name, if part.helper {" (const)"} else {""}), source: part.name.clone(), parts: vec![part.clone()], ..Default::default() });
+                    destinations.insert((lane.id.clone(), part.name.clone()), (id.clone(), part.color));
+                    output.lanes.push(Lane { id, label: format!("  ↳ {}", part.name), source: part.name.clone(), parts: vec![part.clone()], ..Default::default() });
                 }
             }
         }
         output.events.retain_mut(|event| {
-            if !selected.is_empty() && event.lane != selected { return false; }
-            if let Some(id) = destinations.get(&(event.lane.clone(), event.part.clone())) { event.lane = id.clone(); }
+            if !parent.is_empty() && event.lane != parent { return false; }
+            if selected_part.is_some_and(|(_, name)| event.part != name) { return false; }
+            if let Some((id, color)) = destinations.get(&(event.lane.clone(), event.part.clone())) {
+                event.lane = id.clone();
+                event.part_color = *color;
+            }
             true
         });
         output
@@ -501,6 +533,21 @@ impl Snapshot {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Command {
+    /// Internal Studio Apply: leave the DJ host and execute one score directly.
+    #[serde(skip)]
+    pub studio_direct: bool,
+    /// Validated update of the owned watched DJ file; never accepted over a hub.
+    #[serde(skip)]
+    pub source_refresh: Option<String>,
+    /// Internal native DJ session plan; never accepted from the wire.
+    #[serde(skip)]
+    pub deck_plan: Option<serde_json::Value>,
+    #[serde(default)]
+    pub dj_seek: Option<f64>,
+    #[serde(default)]
+    pub dj_mix: Option<[f32;2]>,
+    #[serde(default)]
+    pub master_gain: Option<f32>,
     #[serde(default)]
     pub demo: Option<String>,
     #[serde(default)]
@@ -526,7 +573,20 @@ impl Command {
         if self.session != snapshot.session || self.generation != snapshot.generation {
             return Err("stale session or score generation");
         }
-        let source_control=self.demo.is_some() || self.tempo.is_some() || self.source_update.is_some();
+        if self.source_refresh.is_some() && (self.source_update.is_some() || self.demo.is_some() || self.tempo.is_some() || self.transport.is_some() || self.dj_seek.is_some() || self.dj_mix.is_some() || self.master_gain.is_some() || self.solo.is_some() || self.semitones!=0) {return Err("mixed live source update");}
+        if let Some(cycle)=self.dj_seek {
+            if !cycle.is_finite() || !(0.0..=16384.0).contains(&cycle){return Err("invalid DJ cue position");}
+            if self.dj_mix.is_some() || self.master_gain.is_some() || self.demo.is_some() || self.tempo.is_some() || self.transport.is_some() || self.source_update.is_some() || self.solo.is_some() || self.semitones!=0 {return Err("mixed DJ cue command");}
+        }
+        if let Some(gains) = self.dj_mix {
+            if gains.iter().any(|g|!g.is_finite() || !(0.0..=1.0).contains(g)) { return Err("invalid DJ mix"); }
+            if self.master_gain.is_some() || self.demo.is_some() || self.tempo.is_some() || self.transport.is_some() || self.source_update.is_some() || self.solo.is_some() || self.semitones!=0 { return Err("mixed DJ command"); }
+        }
+        if let Some(gain) = self.master_gain {
+            if !gain.is_finite() || !(0.0..=1584.8933).contains(&gain) { return Err("invalid master gain"); }
+            if self.demo.is_some() || self.tempo.is_some() || self.transport.is_some() || self.source_update.is_some() || self.solo.is_some() || self.semitones != 0 { return Err("mixed master gain command"); }
+        }
+        let source_control=self.deck_plan.is_some() || self.source_refresh.is_some() || self.dj_seek.is_some() || self.dj_mix.is_some() || self.master_gain.is_some() || self.demo.is_some() || self.tempo.is_some() || self.source_update.is_some();
         if usize::from(self.demo.is_some())+usize::from(self.tempo.is_some())+usize::from(self.transport.is_some())>1 {return Err("mixed control actions");}
         if source_control && (self.solo.is_some() || self.semitones!=0) {return Err("mixed source and lane command");}
         if let Some(demo)=&self.demo {if demo.is_empty() || demo.len()>512 {return Err("invalid demo name");}}
@@ -645,7 +705,11 @@ mod tests {
             ..Default::default()
         };
         let mut command = Command {
-            demo: None, tempo: None, source_update: None,
+            studio_direct: false,
+            dj_seek: None,
+        dj_mix: None,
+        master_gain: None,
+        demo: None, tempo: None, deck_plan: None, source_refresh: None, source_update: None,
             transport: None,
             request: "r".into(),
             session: "a".into(),

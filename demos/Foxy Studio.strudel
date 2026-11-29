@@ -2,9 +2,13 @@
 setcps(0.5)
 const bass = note("c2 ~ g2 ~").s("sine").gain(0.16)
 const keys = note("[c4,e4,g4] ~ [f4,a4,c5] ~").s("triangle").gain(0.08)
-$: bass._foxy()
-$: keys._foxy()
+$: bass._foxy({height: 6})
+$: keys._foxy({height: 6})
 
-// One shared real Nightshade stage, showing every part.
-// Use _all_foxy() without options for an entirely 2D score.
-_all_foxy({mode: "3d"})
+// Every part together in the lightweight 2D view.
+_all_foxy({height: 10})
+
+// Independent 3D cameras, sharing one Nightshade renderer.
+// Scroll to see both. Drag either view; the other camera stays put.
+_all_foxy({mode: "3d", height: 12})
+_all_foxy({mode: "3d", height: 12})

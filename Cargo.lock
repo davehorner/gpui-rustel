@@ -3969,6 +3969,7 @@ version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "console_log",
+ "cpal",
  "crossterm",
  "gpui-kit",
  "gpui-nightshade",
@@ -3995,11 +3996,15 @@ dependencies = [
  "oxc_span",
  "pollster",
  "ratatui",
+ "rustel-audio",
+ "rustel-runtime",
  "rustel-studio",
  "rustel-ui-adapter",
+ "serde",
  "serde_json",
  "tokio",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "web-time",
 ]
@@ -8962,6 +8967,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustel-ext"
+version = "0.1.9"
+dependencies = [
+ "rustel-core",
+ "rustel-fraction",
+ "rustel-mini",
+]
+
+[[package]]
 name = "rustel-fraction"
 version = "0.1.9"
 dependencies = [
@@ -8977,6 +8991,7 @@ dependencies = [
  "num-traits",
  "rquickjs",
  "rustel-core",
+ "rustel-ext",
  "rustel-fraction",
  "rustel-kabel",
  "rustel-mini",
@@ -9023,6 +9038,7 @@ dependencies = [
  "rustel-audio",
  "rustel-core",
  "rustel-csound",
+ "rustel-ext",
  "rustel-fraction",
  "rustel-jsruntime",
  "rustel-midi",
