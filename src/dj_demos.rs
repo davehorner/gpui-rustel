@@ -1,5 +1,7 @@
 pub const DEMOS: &[(&str, &str)] = &[
     ("Arpeggio", include_str!("../demos/Arpeggio.strudel")),
+    ("Bachata linterna de sal", include_str!("../demos/Bachata linterna de sal.strudel")),
+    ("Bachata patio de barro", include_str!("../demos/Bachata patio de barro.strudel")),
     (
         "Bachata bruma de canela",
         include_str!("../demos/Bachata bruma de canela.strudel"),

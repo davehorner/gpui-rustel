@@ -52,3 +52,13 @@ The GPUI host prepares the first Nightshade frame before evaluating the default
 score. A refused initial score leaves the viewer and demo catalog usable; Play
 retries the selected score. Worker, worklet, JS glue and WASM requests share a
 content version so an engine update does not reuse an older cached deadline.
+
+### Quoted music patterns
+
+Single-quoted first arguments to music APIs such as `note`, `s`, `struct`, and
+`gain` now use the same mini notation as double quotes. For example,
+`note('<c4 e4>').s('piano').gain('.1 .2')` works in both native and JavaScript
+score evaluation, including WASM. Source offsets remain tied to the original
+text. Ordinary text, sample maps/URLs, and MIDI device names remain literal;
+`mini-off` still disables automatic pattern strings. This compatibility change
+is carried in the shared engine patch; it is not a Studio-only text rewrite.

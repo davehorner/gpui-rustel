@@ -1,0 +1,37 @@
+// BACHATA LINTERNA DE SAL
+// 122 BPM | D minor | 80 bars / approximately 2:37
+// Dirt samples only, with explicit recorded root notes for every pitched bank.
+// @dj bars=80
+setcpm(122/4)
+samples({
+  sal_bajo: {e1: ['pluck/BS E1 PI.wav'], a1: ['pluck/BS A1 PI.wav'], e2: ['pluck/BS E2 PI.wav'], c3: ['pluck/BS C3 PI.wav']},
+  sal_cuerda: {c3: ['pluck/BS C3 PI.wav'], g3: ['pluck/BS G3 PI.wav'], a3: ['pluck/BS A3 PI.wav'], b3: ['pluck/BS B3 PI.wav'], d4: ['pluck/BS D4 PI.wav']},
+  sal_mano: ['east/001_ohkawa_mute.wav', 'east/002_ohkawa_open.wav'],
+  sal_guira: ['hh/000_hh3closedhh.wav', 'hh/007_hh3openhh.wav'],
+  sal_madera: ['east/000_nipon_wood_block.wav'],
+  sal_bombo: ['jazz/000_BD.wav'],
+  sal_campana: ['jazz/001_CB.wav']
+}, 'https://strudel.b-cdn.net/Dirt-Samples/')
+
+const orilla = note('<[d2 ~ a1 d2 ~ f2 a2 c2] [bf1 ~ f2 bf1 ~ d2 f2 a1] [c2 ~ g1 c2 ~ e2 g2 bf1] [a1 ~ e2 a1 ~ cs2 e2 g2]>')
+  .s('sal_bajo').gain(.27).lpf(1100).attack(.003).release(.1)
+const farol = note('<[d4,f4,a4] [bf3,d4,f4] [c4,e4,g4] [a3,cs4,e4,g4]>')
+  .s('sal_cuerda').struct('~ x x ~ x ~ [x x] ~').gain(.09).release(.12).pan(-.28)
+const espuma = note('<[a4 d5 ~ f5 e5 d5 a4 c5] [d5 ~ f5 d5 bf4 a4 f4 ~] [g4 c5 e5 ~ g5 e5 d5 c5] [cs5 e5 ~ g5 e5 cs5 b4 a4]>')
+  .s('sal_cuerda').gain(.18).attack(.003).release(.18).pan(.2).room(.12)
+const destello = note('<[f4 ~ a4 ~ d5 ~ c5 a4] [f4 ~ bf4 ~ a4 ~ f4 d4] [e4 ~ g4 ~ c5 ~ bf4 g4] [e4 ~ a4 ~ g4 ~ e4 cs4]>')
+  .s('sal_cuerda').struct('~ ~ x ~ ~ x ~ ~').gain(.08).release(.22).pan(-.38).room(.2)
+const arena = s('sal_mano:0 ~ sal_mano:1 sal_mano:0 ~ [sal_mano:1 sal_mano:0] sal_mano:1 ~')
+  .gain('.19 .12 .23 .15 .1 .2 .17 .12').speed('<1 .98 1.03 1>').pan(.17)
+const brisa = s('sal_guira:0*16').gain('.085 .03 .055 .035 .09 .03 .06 .04').hpf(5200).pan(-.2)
+const madera = s('<[sal_madera ~ ~ sal_madera ~ ~ sal_madera ~] [~ sal_madera ~ ~ sal_madera ~ ~ ~]>').gain(.12).pan(.3)
+const latido = s('sal_bombo ~ ~ ~ ~ ~ sal_bombo ~').gain(.2)
+const campana = s('~ ~ sal_campana ~ ~ sal_campana ~ ~').gain(.055).pan(.4)
+const marea = stack(orilla,farol,arena,brisa,latido)
+const umbral = stack(farol,brisa,madera)
+const paseo = stack(marea,espuma)
+const encuentro = stack(marea,espuma,destello,madera,campana)
+const susurro = stack(orilla,farol,destello,arena)
+const vuelta = stack(marea,espuma.fast(2).gain(.13),madera)
+const despedida = stack(orilla,farol,brisa,arena)
+$: arrange([8,umbral],[16,paseo],[16,encuentro],[8,susurro],[8,vuelta],[16,encuentro],[8,despedida])

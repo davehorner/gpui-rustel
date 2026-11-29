@@ -1,0 +1,37 @@
+// BACHATA PATIO DE BARRO
+// 116 BPM | A minor | 64 bars / approximately 2:12
+// Every voice uses Dirt PCM; pitched plucks are mapped to their recorded root notes.
+// @dj bars=64
+setcpm(116/4)
+samples({
+  barro_bajo: {e1: ['pluck/BS E1 PI.wav'], a1: ['pluck/BS A1 PI.wav'], e2: ['pluck/BS E2 PI.wav'], c3: ['pluck/BS C3 PI.wav']},
+  barro_cuerda: {c3: ['pluck/BS C3 PI.wav'], g3: ['pluck/BS G3 PI.wav'], a3: ['pluck/BS A3 PI.wav'], b3: ['pluck/BS B3 PI.wav'], d4: ['pluck/BS D4 PI.wav']},
+  barro_mano: ['east/001_ohkawa_mute.wav', 'east/002_ohkawa_open.wav'],
+  barro_guira: ['hh/000_hh3closedhh.wav', 'hh/007_hh3openhh.wav'],
+  barro_madera: ['east/000_nipon_wood_block.wav'],
+  barro_bombo: ['jazz/000_BD.wav'],
+  barro_campana: ['jazz/001_CB.wav']
+}, 'https://strudel.b-cdn.net/Dirt-Samples/')
+
+const tierra = note('<[a1 ~ e2 a1 ~ a1 g2 e2] [f2 ~ c2 f2 ~ f2 e2 c2] [d2 ~ a1 d2 ~ d2 c3 a2] [e2 ~ b1 e2 ~ e2 g2 gs2]>')
+  .s('barro_bajo').gain(.28).lpf(900).attack(.003).release(.07)
+const patio = note('<[a3,c4,e4,b4] [f3,a3,c4,e4] [d3,f3,a3,c4] [e3,gs3,b3,d4]>')
+  .s('barro_cuerda').struct('~ x ~ [x x] ~ x ~ x').gain(.105).attack(.002).release(.075).lpf(3600).pan(-.25)
+const barro = note('<[e5 ~ a5 g5 e5 ~ c5 b4] [a5 g5 e5 c5 ~ a4 c5 e5] [f5 ~ e5 d5 c5 ~ a4 d5] [b4 d5 e5 ~ gs5 e5 d5 b4]>')
+  .s('barro_cuerda').gain(.16).attack(.003).release(.11).pan(.24).room(.13)
+const azulejo = note('<[a4 ~ e5 ~ c5 ~ b4 ~] [c5 ~ a4 ~ g4 ~ e5 ~] [a4 ~ f5 ~ e5 ~ d5 ~] [b4 ~ gs4 ~ e5 ~ d5 ~]>')
+  .s('barro_cuerda').struct('~ ~ x ~ ~ ~ x ~').gain(.065).release(.16).pan(-.45).room(.22)
+const manos = s('barro_mano:0 ~ barro_mano:1 barro_mano:0 ~ barro_mano:1 [barro_mano:0 barro_mano:1] barro_mano:1')
+  .gain('.24 .12 .20 .15 .10 .24 .17 .21').speed('<1 .97 1.04 1>').pan(.18)
+const lluvia = s('barro_guira:0*16').gain('.12 .042 .075 .046 .10 .045 .08 .055').hpf(5400).pan(-.2)
+const esquina = s('<[barro_madera ~ ~ barro_madera ~ ~ barro_madera ~] [~ ~ barro_madera ~ barro_madera ~ ~ ~]>')
+  .gain(.14).speed(.93).pan(.35)
+const pulso = s('barro_bombo ~ ~ ~ ~ ~ barro_bombo ~').gain(.19)
+const fiesta = s('~ ~ barro_campana ~ ~ ~ barro_campana ~').gain(.045).pan(.4)
+const suelo = stack(tierra, patio, manos, lluvia, pulso)
+const entrada = stack(patio, lluvia, esquina)
+const paseo = stack(suelo, barro)
+const abrazo = stack(suelo, barro, azulejo, esquina, fiesta)
+const respiro = stack(tierra, patio, manos, azulejo)
+const despedida = stack(tierra, patio, lluvia, manos)
+$: arrange([8,entrada],[16,paseo],[16,abrazo],[8,respiro],[8,stack(suelo,barro.fast(2).gain(.13),esquina)],[8,despedida])

@@ -2036,7 +2036,7 @@ index d741b85..8267a99 100644
          use super::super::super::{
              LiveAudioBatch, LiveAudioScheduleError, Session, SessionConfig, SessionPanicPoint,
 diff --git a/crates/runtime/src/session/installation.rs b/crates/runtime/src/session/installation.rs
-index 653aa92..9004efd 100644
+index 653aa92..f95269f 100644
 --- a/crates/runtime/src/session/installation.rs
 +++ b/crates/runtime/src/session/installation.rs
 @@ -1666,7 +1666,7 @@ mod tests {
@@ -2093,6 +2093,33 @@ index 653aa92..9004efd 100644
                  LiveQueryBudgetMode::ReplacementPrefill,
              ) else {
                  panic!("requery schedule failed");
+@@ -1941,6 +1941,26 @@ mod tests {
+         assert!((cover - (0.5 + 0.25)).abs() < 1e-9, "{cover}");
+     }
+ 
++    #[test]
++    fn single_quoted_patterns_match_double_quotes_in_both_evaluators() {
++        use rustel_fraction::Fraction;
++        for prefix in ["", "globalThis.quoteCompatibility = true;\n"] {
++            let mut single = Session::with_config(SessionConfig::default()).unwrap();
++            let mut double = Session::with_config(SessionConfig::default()).unwrap();
++            single.evaluate(&format!("{prefix}$: note('<[c4 e4] [g4 b4]>').s('piano').struct('x ~ x x').gain('.1 .2')")).unwrap();
++            double.evaluate(&format!("{prefix}$: note(\"<[c4 e4] [g4 b4]>\").s(\"piano\").struct(\"x ~ x x\").gain(\".1 .2\")")).unwrap();
++            let a = single.query(Fraction::ZERO, Fraction::ONE).unwrap();
++            let b = double.query(Fraction::ZERO, Fraction::ONE).unwrap();
++            assert_eq!(a.len(), b.len());
++            assert!(a.len() > 1);
++            for (a, b) in a.iter().zip(b.iter()) {
++                assert_eq!(a.value, b.value);
++                assert_eq!(a.whole, b.whole);
++                assert_eq!(a.part, b.part);
++            }
++        }
++    }
++
+     #[test]
+     fn live_mini_reload_keeps_the_timeline() {
+         let mut session = Session::with_config(SessionConfig::default()).expect("session");
 diff --git a/crates/runtime/src/session/playback.rs b/crates/runtime/src/session/playback.rs
 index fb89e62..a952e6e 100644
 --- a/crates/runtime/src/session/playback.rs
@@ -2405,6 +2432,61 @@ index d85a150..1394425 100644
          let mut queue_full = false;
          // Earliest onset the cap left unqueued; the cursor stops there.
          let mut unprocessed_begin: Option<Fraction> = None;
+diff --git a/crates/score/src/lib.rs b/crates/score/src/lib.rs
+index 19ce34c..7165ade 100644
+--- a/crates/score/src/lib.rs
++++ b/crates/score/src/lib.rs
+@@ -21,3 +21,37 @@ pub use program::{
+ };
+ pub use reader::{CallForm, MAX_NESTING, Read, left_at, read};
+ pub use string::{DecodeError, decode, take_hex};
++
++/// A single-quoted first argument of a music pattern call uses mini notation.
++/// Other strings (sample URLs, object values, device names) remain literal.
++/// Restrict this to explicit pattern APIs rather than guessing from punctuation.
++pub fn is_pattern_string_argument(source: &str, open: usize) -> bool {
++    let Some(before) = source.get(..open) else { return false };
++    let before = before.trim_end();
++    let Some(before) = before.strip_suffix('(') else { return false };
++    let before = before.trim_end();
++    let start = before.char_indices().rev()
++        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
++        .map_or(0, |(at, c)| at + c.len_utf8());
++    matches!(&before[start..],
++        "note" | "n" | "s" | "sound" | "chord" | "voicing" |
++        "struct" | "mask" | "gain" | "pan" | "speed" | "begin" | "end" |
++        "attack" | "decay" | "sustain" | "release" | "lpf" | "hpf" |
++        "cutoff" | "resonance" | "room" | "size" | "delay" | "delaytime" |
++        "delayfeedback" | "transpose" | "add" | "sub" | "mul" | "div" |
++        "fast" | "slow")
++}
++
++#[cfg(test)]
++mod pattern_string_tests {
++    use super::*;
++    #[test]
++    fn pattern_arguments_preserve_data_strings() {
++        for source in ["note( '<c4 e4>'", "s('bd sd'", "p.gain('.1 .2'", "p.struct('x ~ x'"] {
++            assert!(is_pattern_string_argument(source, source.find('\'').unwrap()), "{source}");
++        }
++        for source in ["samples('https://x/'", "const text = 'bd sd'", "p.midi('Port 1'", "samples({s: 'bd.wav'", "console.log('bd sd'"] {
++            assert!(!is_pattern_string_argument(source, source.find('\'').unwrap()), "{source}");
++        }
++    }
++}
+diff --git a/crates/score/src/reader.rs b/crates/score/src/reader.rs
+index 050614f..c4b8885 100644
+--- a/crates/score/src/reader.rs
++++ b/crates/score/src/reader.rs
+@@ -1524,7 +1524,7 @@ impl<'s, F: Fn(&str) -> CallForm> Reader<'s, F> {
+         }
+         let raw = self.source.get(open + 1..close)?;
+         let mini = match quote {
+-            b'\'' => false,
++            b'\'' => self.mini && crate::is_pattern_string_argument(self.source, open),
+             b'"' => self.mini,
+             // A template after a name is a call of that name.
+             _ if self.mini && !self.follows_a_name(open) => true,
 diff --git a/crates/studio/Cargo.toml b/crates/studio/Cargo.toml
 index 85d6c27..34eeba3 100644
 --- a/crates/studio/Cargo.toml
@@ -5463,7 +5545,7 @@ index bc01d71..b3d6b1e 100644
  oxc_ast = "0.144.0"
  oxc_ast_visit = "0.144.0"
 diff --git a/crates/transpiler/src/lib.rs b/crates/transpiler/src/lib.rs
-index ccbf7d9..0d98027 100644
+index ccbf7d9..57539be 100644
 --- a/crates/transpiler/src/lib.rs
 +++ b/crates/transpiler/src/lib.rs
 @@ -383,7 +383,9 @@ impl OrdinaryStringLiteralRanges {
@@ -5521,7 +5603,18 @@ index ccbf7d9..0d98027 100644
              && VISUAL_WIDGET_METHODS.contains(&widget.widget_type.as_str())
          {
              widget.visual_slot = u8::try_from(visual_slot).ok();
-@@ -3744,8 +3758,10 @@ fn collect_widgets(
+@@ -3139,7 +3153,9 @@ fn rewrite_mini_literals(
+                 map.resume(end, output.len());
+             } else if mini_enabled
+                 && !ordinary_strings.contains(index)
+-                && (quote == b'"' || (quote == b'`' && !tagged && !interpolated))
++                && (quote == b'"'
++                    || (quote == b'\'' && rustel_score::is_pattern_string_argument(source, index))
++                    || (quote == b'`' && !tagged && !interpolated))
+             {
+                 let value = match rustel_score::decode(raw, quote == b'`') {
+                     Ok(value) => value,
+@@ -3744,8 +3760,10 @@ fn collect_widgets(
                  label: None,
              };
              Some((record, CallSite::Slider { name_end, open }))
@@ -5534,7 +5627,7 @@ index ccbf7d9..0d98027 100644
              let record = visual_record(
                  &widgets,
                  options,
-@@ -5222,7 +5238,7 @@ mod tests {
+@@ -5222,7 +5240,7 @@ mod tests {
  
          // The deepest the size limit admits is refused without being printed.
          let deepest = format!("{}x", "if(1)".repeat(65_530));
@@ -5543,3 +5636,50 @@ index ccbf7d9..0d98027 100644
          let output = transpile(&deepest, &TranspileOptions::default());
          let elapsed = started.elapsed();
          assert!(
+@@ -5878,6 +5896,20 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn single_quoted_music_arguments_compile_as_patterns() {
++        let options = TranspileOptions { add_return: false, ..TranspileOptions::default() };
++        let source = "note('<c4 e4>').s('piano').struct('x ~').gain('.1 .2')";
++        let output = transpile(source, &options);
++        assert!(output.diagnostics.is_empty());
++        assert_eq!(output.mini_locations.len(), transpile(&source.replace('\'', "\""), &options).mini_locations.len());
++        assert!(output.output.contains("m('<c4 e4>'"), "{}", output.output);
++        assert!(output.output.contains("m('.1 .2'"), "{}", output.output);
++        let text = transpile("const text = 'bd sd'; samples({kick: ['bd/kick.wav']}, 'https://x/'); p.midi('Port 1')", &options);
++        assert!(!text.output.contains("m("), "{}", text.output);
++        assert!(!transpile("// mini-off\nnote('c4 e4')", &options).output.contains("m("));
++    }
++
+     /// Pins that only a comment whose trimmed text starts with `mini-off` or
+     /// `mini-on` toggles mini notation; one that mentions a directive mid-text
+     /// changes nothing.
+@@ -6068,8 +6100,7 @@ mod tests {
+     }
+ 
+     /// A label half typed and a new line are the score they finish. Any
+-    /// code, a comment, and another quote style are changes: a single
+-    /// quoted string is a plain argument here, not mini notation.
++    /// code and comments remain changes. Music argument quote styles agree.
+     #[test]
+     fn same_instructions_reads_only_silent_edits_as_the_same() {
+         let playing = "$: s(\"bd\")\nlead: note(\"c\")\n";
+@@ -6077,6 +6108,7 @@ mod tests {
+             format!("{playing}$:"),
+             format!("{playing}mylane:"),
+             format!("{playing}\n"),
++            "$: s('bd')\nlead: note(\"c\")\n".to_owned(),
+         ] {
+             assert!(same_instructions(playing, &typed), "{typed:?}");
+         }
+@@ -6085,7 +6117,6 @@ mod tests {
+             "setcps(1)\n$: s(\"bd\")\nlead: note(\"c\")\n",
+             "// mix\n$: s(\"bd\")\nlead: note(\"c\")\n",
+             "$: s(\"bd\")\nlead: note(\"c\")\n4",
+-            "$: s('bd')\nlead: note(\"c\")\n",
+         ] {
+             assert!(!same_instructions(playing, typed), "{typed:?}");
+         }

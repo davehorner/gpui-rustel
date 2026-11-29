@@ -337,6 +337,11 @@ mod tests {
         let highlights = selected_source_highlights(&s, 0., "", Some((from,to)));
         assert!(highlights.iter().any(|(r,style)| r.start >= from && r.end <= to && style.background_color.is_some()));
         assert!(highlights.iter().any(|(_,style)| style.color.is_some()));
+        let binding = s.bindings.iter().find(|b| b.name == "raices").unwrap();
+        let expected: gpui_kit::Hsla = gpui_kit::rgb(source_selection_tint(binding.color, false)).into();
+        assert!(highlights.iter().filter(|(r,_)| r.start >= from && r.end <= to)
+            .all(|(_,style)| style.background_color == Some(expected)));
+
     }
     #[test]
     fn timeline_presets_keep_the_session_and_bound_recent_windows() {
@@ -549,6 +554,14 @@ pub fn lane_target(s: &Snapshot, lane: &music_link::Lane) -> Option<(usize, usiz
     }
     lane.source_range(&s.source)
 }
+// Blend the const hue into the source pane's dark background, retaining contrast.
+fn source_selection_tint(color: [u8; 3], playing: bool) -> u32 {
+    let amount = if playing { 36 } else { 25 };
+    let base = [8u8, 17, 28];
+    rgb_color(std::array::from_fn(|i|
+        ((u32::from(color[i]) * amount + u32::from(base[i]) * (100 - amount)) / 100) as u8))
+}
+
 pub fn source_highlights(
     s: &Snapshot,
     cycle: f64,
@@ -560,6 +573,10 @@ pub fn selected_source_highlights(
     s: &Snapshot, cycle: f64, lane: &str, selected: Option<(usize, usize)>,
 ) -> Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> {
     let active = active_ranges(s, cycle, lane);
+    let selected_color = selected.and_then(|(from, to)| s.bindings.iter()
+        .filter(|b| from <= b.definition_from && b.definition_to <= to)
+        .min_by_key(|b| to - b.definition_to + b.definition_from - from)
+        .map(|b| b.color));
     let mut edges = vec![0, s.source.len()];
     if let Some((from,to)) = selected { edges.extend([from,to]); }
     for b in &s.bindings {
@@ -569,6 +586,10 @@ pub fn selected_source_highlights(
             && s.source.is_char_boundary(b.to)
         {
             edges.extend([b.from, b.to]);
+            if b.definition_from < b.definition_to && b.definition_to <= s.source.len()
+                && s.source.is_char_boundary(b.definition_from) && s.source.is_char_boundary(b.definition_to) {
+                edges.extend([b.definition_from, b.definition_to]);
+            }
         }
     }
     for r in &active {
@@ -584,11 +605,17 @@ pub fn selected_source_highlights(
                 .iter()
                 .find(|b| b.from <= w[0] && b.to >= w[1])
                 .map(|b| gpui_kit::rgb(rgb_color(b.color)).into());
-            let background_color = active
-                .iter()
-                .any(|r| r.start <= w[0] && r.end >= w[1])
-                .then(|| gpui_kit::rgb(0x23574f).into())
-                .or_else(|| selected.filter(|(from,to)| *from <= w[0] && *to >= w[1]).map(|_| gpui_kit::rgb(0x263e62).into()));
+            let playing = active.iter().any(|r| r.start <= w[0] && r.end >= w[1]);
+            let chosen = selected.is_some_and(|(from,to)| from <= w[0] && to >= w[1]);
+            let owner_color = s.bindings.iter()
+                .filter(|b| b.definition_from <= w[0] && b.definition_to >= w[1])
+                .min_by_key(|b| b.definition_to - b.definition_from)
+                .map(|b| b.color);
+            let background_color = (playing || chosen).then(|| {
+                let tint = if chosen { selected_color.or(owner_color) } else { owner_color }
+                    .unwrap_or([96, 148, 200]);
+                gpui_kit::rgb(source_selection_tint(tint, playing)).into()
+            });
             (color.is_some() || background_color.is_some()).then_some((
                 w[0]..w[1],
                 gpui_kit::HighlightStyle {
