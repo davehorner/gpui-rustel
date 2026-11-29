@@ -37,6 +37,8 @@ jobs:
       - name: Check default score and browser audio startup
         run: |
           node web/test-audio-host.mjs
+          node web/test-dj.mjs
+          node web/test-dj-worklet.mjs
           node web/test-startup.mjs
           node web/test-demo-catalog.mjs
           node web/test-foxy-views.mjs
@@ -51,7 +53,9 @@ jobs:
           python wasm-studio/build.py --target nodejs --out target/rustel-browser-studio-test
           node wasm-studio/test-studio.cjs
       - name: Check JavaScript scores and installed PCM
-        run: node wasm-audio/test-javascript.cjs
+        run: |
+          node wasm-audio/test-javascript.cjs
+          node wasm-audio/test-dj.cjs
       - name: Check worklet streaming and mini fallback
         run: node wasm-audio/test-wasm.cjs
       - uses: actions/upload-pages-artifact@v3

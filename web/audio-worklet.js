@@ -6,14 +6,15 @@ class RustelPCM extends AudioWorkletProcessor {
       if(data.kind==='channel'){this.pipe=data.port;this.pipe.onmessage=({data})=>{if(data.kind==='chunk'&&data.generation===this.generation){this.requested=Math.max(0,this.requested-1);if(this.queue.length<4)this.queue.push(data.pcm);}};this.pipe.start();}
       if(data.kind==='reset'){this.started=false;this.queue=[];this.offset=0;this.frame=0;this.generation=data.generation;this.requested=0;this.left.fill(0);this.right.fill(0);}
       if(data.kind==='chunk'&&data.generation===this.generation){this.requested=Math.max(0,this.requested-1);if(this.queue.length<4)this.queue.push(data.pcm);}
-      if(data.kind==='play'){this.playing=data.playing;if(data.request)this.port.postMessage({kind:'transport-ack',request:data.request,generation:this.generation,frame:this.frame});}
+      if(data.kind==='play'){this.playing=data.playing;this.startAt=data.atFrame||0;if(data.request)this.port.postMessage({kind:'transport-ack',request:data.request,generation:this.generation,frame:this.frame});}
     };
   }
   process(_inputs,outputs){
+    const deviceFrame=typeof currentFrame==='number'?currentFrame:0;
     const channels=outputs[0];if(!channels?.length)return true;
     const left=channels[0],right=channels[1]||left;
-    if(this.playing&&!this.started&&this.queue.length>=2)this.started=true;
-    if(this.playing&&this.started){
+    if(this.playing&&deviceFrame>=this.startAt&&!this.started&&this.queue.length>=2)this.started=true;
+    if(this.playing&&deviceFrame>=this.startAt&&this.started){
       if(this.queue.length===0)this.underruns++;
       for(let i=0;i<left.length;i++){
         const pcm=this.queue[0];if(!pcm)break;

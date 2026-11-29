@@ -39,6 +39,8 @@ globalThis.GainNode=class {connect(){}disconnect(){}};
 const settle=()=>new Promise(resolve=>setTimeout(resolve,10));
 const make=()=>new LocalAudioHost({local_message(){}});
 const command=(host,action)=>host.command({session:host.session,generation:host.generation,request:crypto.randomUUID(),transport:{action}});
+// A DJ deck loads a score directly without start() populating a demo catalogue.
+const directDeck=make();await directDeck.load({format:'javascript',source:'$:note("c4").s("sine")',overrides:{}},'DJ scene');assert.equal(directDeck.demo,'DJ scene');assert.equal(directDeck.loading,null);directDeck.close();
 // Browsers that block autoplay must still finish startup and accept an explicit Play.
 let host=make();await host.start();await settle();assert.equal(host.demo,DEFAULT_DEMO);assert.equal(host.score.source,files.get(DEFAULT_DEMO).toString());assert.equal(host.playing,false);assert.equal(nodes,0);
 permitted=true;await command(host,'play');assert.equal(host.playing,true);assert.equal(nodes,1,'autoplay and Play must share one audio graph');assert.equal(host.worker.loads,1,'matching sample rates must reuse the prepared banks instead of loading a second engine');

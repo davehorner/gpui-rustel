@@ -21,7 +21,7 @@ def main():
     subprocess.run([sys.executable,str(APP/"wasm-studio/build.py"),"--out",str(args.out/"studio")],check=True,cwd=ROOT)
     studio_version=(args.out/"studio/version.txt").read_text(encoding="utf-8").strip()
     audio_hash=hashlib.sha256()
-    for file in [APP/'web'/name for name in ['audio-host.js','audio-worker.js','audio-worklet.js','sample-library.js']]+[args.out/'audio/rustel_browser_audio.js',args.out/'audio/rustel_browser_audio_bg.wasm']:
+    for file in [APP/'web'/name for name in ['audio-host.js','audio-worker.js','audio-worklet.js','sample-library.js','dj.js']]+[args.out/'audio/rustel_browser_audio.js',args.out/'audio/rustel_browser_audio_bg.wasm']:
         audio_hash.update(file.read_bytes())
     host_version=audio_hash.hexdigest()[:16]
     viewer_wasm=ROOT/"target/wasm32-unknown-unknown/web/gpui_rustel_app.wasm"

@@ -1,6 +1,8 @@
 // Browser-owned Rustel: real Rust/WASM scheduling and DSP, never a JS oscillator fallback.
 export class LocalAudioHost {
-  constructor(viewer){
+  constructor(viewer,options={}){
+    this.sharedOutput=options.context!=null;this.context=options.context;this.destination=options.destination;this.listenCommands=options.listenCommands!==false;this.publishClock=options.publishClock===true;
+    this.demos={};
     this.consoleMessages=[];this.consoleListeners=new Set();
     this.viewer=viewer;this.session=`browser-${crypto.randomUUID()}`;this.generation=0;this.loadSequence=0;this.progress=null;this.frame=0;this.playing=false;this.events=[];this.sequence=0;this.error=null;this.starting=false;this.sampleRate=48000;this.loading=null;this.volume=0.25;this.transportRequests=new Map();this.transportEpoch=0;this.audioInit=null;this.initializingAudio=false;
     this.assetVersion=new URL(import.meta.url).searchParams.get('v')||'dev';
@@ -9,8 +11,8 @@ export class LocalAudioHost {
     this.ready=new Promise((resolve,reject)=>{this.workerReady=resolve;this.workerFailure=reject;});
     this.worker.onmessage=({data})=>this.receive(data);
     this.worker.onerror=event=>this.failure(event.message);
-    this.onCommand=event=>this.command(JSON.parse(event.detail)).catch(error=>this.response(JSON.parse(event.detail).request,false,String(error)));
-    window.addEventListener('rustel-command',this.onCommand);
+    this.onCommand=event=>{const command=JSON.parse(event.detail);if(command.session===this.session)this.command(command).catch(error=>this.response(command.request,false,String(error)));};
+    if(this.listenCommands)window.addEventListener('rustel-command',this.onCommand);
   }
   log(message,level='info'){
     message=String(message).slice(0,4096);
@@ -110,20 +112,20 @@ export class LocalAudioHost {
     this.node.port.postMessage({kind:'channel',port:pipe.port2},[pipe.port2]);
     this.node.port.onmessage=({data})=>{
       if(data.kind==='transport-ack'){const pending=this.transportRequests.get(data.request);if(pending){clearTimeout(pending.timer);this.transportRequests.delete(data.request);if(data.generation===this.generation)this.frame=data.frame;pending.resolve();}}
-      if(data.kind==='clock'&&data.generation===this.generation){this.frame=data.frame;this.stereo=data;this.underruns=data.underruns;}
+      if(data.kind==='clock'&&data.generation===this.generation){this.frame=data.frame;this.stereo=data;this.underruns=data.underruns;if(this.publishClock)this.publish();}
     };
     this.analyser=new AnalyserNode(this.context,{fftSize:1024,smoothingTimeConstant:0.6});
-    this.gain=new GainNode(this.context,{gain:this.volume});this.node.connect(this.analyser);this.analyser.connect(this.gain);this.gain.connect(this.context.destination);
+    this.gain=new GainNode(this.context,{gain:this.volume});this.node.connect(this.analyser);this.analyser.connect(this.gain);this.gain.connect(this.destination||this.context.destination);
     // Reuse the graph and sample banks prepared at startup when the device rate
     // matches. Building a second complete score here doubles peak sample memory.
     if(reuse)this.node.port.postMessage({kind:'reset',generation:this.generation});
     else await this.load(structuredClone(this.score),this.demo);
   }
-  async playback(playing){
+  async playback(playing,atTime){
     this.playing=playing;if(!this.node)return;
     const request=crypto.randomUUID();return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{this.transportRequests.delete(request);reject(Error('Audio transport acknowledgement timed out'));},2000);
-      this.transportRequests.set(request,{resolve,reject,timer});this.node.port.postMessage({kind:'play',playing,request});
+      this.transportRequests.set(request,{resolve,reject,timer});this.node.port.postMessage({kind:'play',playing,request,atFrame:atTime==null?undefined:Math.round(atTime*this.sampleRate)});
     });
   }
   async command(command){
@@ -161,7 +163,7 @@ export class LocalAudioHost {
       this.message('music/status',this.error?`Browser audio error: ${this.error} · press Play to retry`:this.progress||'Preparing score and samples…');return;
     }
     const javascript=this.score.format==='javascript',meta=this.metadata;
-    const cps=javascript?meta.cps:this.score.bpm*this.score.bottom/(240*this.score.top),cycle=this.frame/this.sampleRate*cps;
+    const cps=javascript?meta.cps:this.score.bpm*this.score.bottom/(240*this.score.top),cycle=this.frame/this.sampleRate*cps+(this.score.overrides?.start_cycle||0);
     this.events=this.events.filter(event=>event.cycle+event.duration>=cycle-2);
     const tempo=javascript?(this.score.overrides.tempo||{bpm:cps*240,top:4,bottom:4}):{bpm:this.score.bpm,top:this.score.top,bottom:this.score.bottom};
     const solo=javascript?this.score.overrides.solo:this.score.solo;
@@ -177,5 +179,5 @@ export class LocalAudioHost {
       this.message('music/audio',{version:1,session:this.session,generation:this.generation,sequence:++this.sequence,stream_id:1,epoch:this.generation,end_frame:this.frame,sample_rate:this.sampleRate,device_time:this.frame/this.sampleRate,scope:Array.from(scope),spectrum:Array.from(spectrum,v=>Number.isFinite(v)?v:-120),sides:Array.from(this.stereo.left,(left,i)=>[left,this.stereo.right[i]])});
     }
   }
-  close(){this.transportEpoch++;clearInterval(this.timer);window.removeEventListener('rustel-command',this.onCommand);this.worker.terminate();this.node?.disconnect();this.context?.close();}
+  close(){this.transportEpoch++;clearInterval(this.timer);window.removeEventListener('rustel-command',this.onCommand);this.worker.terminate();this.node?.disconnect();if(!this.sharedOutput)this.context?.close();}
 }

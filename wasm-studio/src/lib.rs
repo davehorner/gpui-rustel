@@ -37,6 +37,10 @@ impl Studio {
             .map_err(error)?,
         })
     }
+    pub fn scene_name(&self)->String{self.inner.host_document().2.strip_suffix(".strudel").unwrap_or(&self.inner.host_document().2).to_owned()}
+    pub fn scene_select(&mut self,name:&str)->Result<(),JsValue>{on_caller_stack(||self.inner.host_scene_named(name)).map_err(error)?;self.bindings=source_identity::bindings(&self.inner.source());Ok(())}
+    pub fn scene_import(&mut self,name:&str,source:&str)->Result<(),JsValue>{on_caller_stack(||self.inner.host_scene_import(name,source)).map_err(error)}
+    pub fn scene_audible(&mut self,name:&str){self.inner.host_scene_audible(name);}
     pub fn play(&mut self) -> Result<(), JsValue> {
         on_caller_stack(|| self.inner.play()).map_err(error)
     }

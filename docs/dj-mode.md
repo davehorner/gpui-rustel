@@ -67,3 +67,11 @@ Queue acknowledgements confirm metadata installation. Studio execution waits for
 
 
 Studio Apply executes directly when no DJ set is active, including after Stop or queue completion. It does not start a DJ set or crossfade. Only explicitly started DJ sets use scene-launch crossfades.
+
+## Browser DJ and Studio
+
+The web Stage and `?studio` both provide **DJ**. Start a set explicitly to enable two independent Rustel WASM sessions mixed into one AudioContext. The queue supports adding, removing, reordering, and editing upcoming song lengths while the protected playing/cued prefix remains unchanged. The crossfader supports manual control and automatic transitions.
+
+Opening Studio from the Stage keeps the existing audio host alive in the parent page. Selecting a queue song opens its independent Studio scene for editing. Apply edits a sounding deck at its current song position; an inactive scene is validated and scheduled after the current overlap. When no DJ set is active, Apply runs the score directly and never starts a set or crossfade. Stop and natural completion freeze the displayed set clock.
+
+The browser Stage uses the same continuous song timeline and per-song rails as desktop. Browser audio still requires a Play/Start gesture if autoplay is blocked. Native HTTP music MCP remains desktop-only.

@@ -100,6 +100,8 @@ impl SampleLookup for Library {
 #[derive(Default, Deserialize)]
 struct Overrides {
     #[serde(default)]
+    start_cycle: Option<f64>,
+    #[serde(default)]
     cps: Option<f64>,
     #[serde(default)]
     solo: Option<u32>,
@@ -109,6 +111,7 @@ struct Overrides {
 #[wasm_bindgen]
 pub struct JavaScriptEngine {
     capture_visuals: bool,
+    start_cycle: f64,
     visual_mask: u64,
     orbit_gains: [f32; rustel_engine::audio::MAX_ORBITS],
     visual_history: BTreeMap<u8, Vec<f32>>,
@@ -185,6 +188,10 @@ impl JavaScriptEngine {
         let mut scheduler = Scheduler::new(Arc::new(Transport::default()), cps, 0.25);
         scheduler.set_trace_enabled(true);
         scheduler.set_pattern(pattern, 0.);
+        let start_cycle=overrides.start_cycle.unwrap_or(0.);
+        if !start_cycle.is_finite() || !(0.0..=16384.0).contains(&start_cycle){return Err("Invalid starting cycle".into());}
+        scheduler.retime(0.,cps,start_cycle);
+        scheduler.rebase_anchor(0.,start_cycle);
         scheduler.lane_controls_mut().set_solo(overrides.solo);
         for (lane, semitones) in overrides.transpose {
             if !(-48..=48).contains(&semitones) {
@@ -199,6 +206,7 @@ impl JavaScriptEngine {
             scheduler,
             backend,
             capture_visuals: false,
+            start_cycle,
             visual_mask: 0,
             orbit_gains: [1.0; rustel_engine::audio::MAX_ORBITS],
             visual_history: BTreeMap::new(),
@@ -319,7 +327,7 @@ impl JavaScriptEngine {
         }
         let now = self.frame as f64 / self.sample_rate as f64;
         let through = (self.frame + frames as u64) as f64 / self.sample_rate as f64;
-        self.runtime.set_cycle_time(now * self.cps);
+        self.runtime.set_cycle_time(self.start_cycle+now * self.cps);
         self.runtime.set_cps(self.cps);
         let status = self
             .runtime
@@ -350,11 +358,14 @@ impl JavaScriptEngine {
                     .ok_or("Invalid event controls")?,
             )
             .map_err(|e| e.to_string())?;
+            let target_time=if self.start_cycle>0. {event.target_time.max(now)}else{event.target_time};
+            let duration=event.duration.to_f64()/self.cps-(target_time-event.target_time);
+            if duration<=0. {continue;}
             let mut onset = match voice::resolve_hap_value(
                 &event.value,
                 event.onset_id,
-                event.duration.to_f64() / self.cps,
-                event.target_time,
+                duration,
+                target_time,
                 self.sample_rate,
                 self.cps,
                 &self.library,

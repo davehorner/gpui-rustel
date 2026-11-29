@@ -91,3 +91,10 @@ assert(manyFrame.foxy.every(r=>r.all&&r.slot===null),'global views must not rese
 many.key('End',2);const lastFrame=JSON.parse(many.frame(100,120));
 assert(lastFrame.foxy.some(r=>!r.all&&r.slot===0),'global views shifted later pattern tags');
 many.free();console.log('PASS: 80 global views, independent visible identities, no audio slot exhaustion, and scrolling virtualization');
+
+const scenes=new Studio('$:note("c4").s("sine")');
+scenes.scene_import('First','$:note("d4").s("sine")');scenes.scene_import('Second','$:note("e4").s("sine")');
+scenes.scene_select('First');assert.equal(scenes.scene_name(),'First');assert.match(scenes.source(),/d4/);
+scenes.key('a',2);scenes.paste('$:note("f4").s("sine")');scenes.scene_select('Second');assert.match(scenes.source(),/e4/);
+scenes.scene_select('First');assert.match(scenes.source(),/f4/);scenes.scene_audible('Second');assert(!scenes.commands().includes('evaluate'));scenes.free();
+console.log('PASS: browser Studio scene selection preserves independent drafts without launching audio');

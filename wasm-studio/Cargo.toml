@@ -16,7 +16,7 @@ oxc_ast_visit = "0.144.0"
 oxc_parser = "0.144.0"
 oxc_span = "0.144.0"
 oxc_semantic = "0.144.0"
-rustel-studio = { path = "../.build-sources/rustel-browser-engine/crates/studio", default-features = false }
+rustel-studio = { path = "../.build-sources/rustel-browser-engine/crates/studio", default-features = false, features = ["external-host"] }
 serde_json = "1"
 rustel-transpiler = { path = "../.build-sources/rustel-browser-engine/crates/transpiler" }
 js-sys = "0.3"

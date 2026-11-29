@@ -10,7 +10,8 @@ export async function startStudio(audioVersion,studioVersion){
     const saved=localStorage.getItem('rustel-studio-file:browser/live.strudel')||localStorage.getItem('rustel-studio-draft-v1');
     const catalogue=demoCatalog();
     const defaultSource=async()=>{const entry=resolveDemo(await catalogue,DEFAULT_DEMO);if(!entry)throw Error(`Default demo missing: ${DEFAULT_DEMO}`);return demoSource(entry);};
-    const source=saved||await defaultSource();
+    const parentDj=window.parent!==window?window.parent.rustelDJ:null;
+    const source=(parentDj?.active?parentDj.primary?.host.score?.source:parentDj?.base.score?.source)||saved||await defaultSource();
     let studio=new wasm.Studio(source,localStorage.getItem('rustel-studio-workspace-v1')||undefined);window.rustelStudio=studio;
     const jumpText=sessionStorage.getItem('rustel-studio-jump-v1');
     if(jumpText){
@@ -28,9 +29,21 @@ export async function startStudio(audioVersion,studioVersion){
     const {createFoxyViews}=await import(`./foxy-views.js?v=${studioVersion}`);
     const foxy=createFoxyViews(root,canvas);
     let linkedDemoError=null;
-    let audio=new LocalAudioHost({local_message(topic,value){if(topic==='music/status')status.textContent=linkedDemoError||String(value);if(topic==='music/snapshot')foxy.snapshot(typeof value==='string'?value:JSON.stringify(value));}});audio.tryAutoplay=()=>{};window.rustelStudioAudio=audio;
-    let startupAudioError=null;audio.demos={Studio:{format:'javascript',studio:true,source,url:location.href,overrides:{}}};audio.demo='Studio';
-    audio.demos.Studio.source=studio.source();const running=audio.load(audio.demos.Studio,'Studio').catch(error=>{startupAudioError=error;status.textContent=String(error);});let timer=null,resetting=false,pending=Promise.resolve(),dirty=true,lastSource=source,lastState='',lastFrame='',width=80,height=30,cw=8.4,ch=18;
+    const inherited=parentDj;
+    let audio=inherited?.base||new LocalAudioHost({local_message(topic,value){if(topic==='music/status')status.textContent=linkedDemoError||String(value);if(topic==='music/snapshot')foxy.snapshot(typeof value==='string'?value:JSON.stringify(value));}});if(!inherited)audio.tryAutoplay=()=>{};window.rustelStudioAudio=audio;
+    const {WebDj}=await import(`./dj.js?v=${audioVersion}`);
+    const dj=inherited||new WebDj(audio,LocalAudioHost,{local_message(topic,json){if(topic==='music/snapshot')foxy.snapshot(json);}});window.rustelDJ=dj;
+    const djButton=dj.mount(root.querySelector('header'));djButton.style.position='static';
+    const unsubscribe=dj.subscribe((topic,json)=>{if(topic==='music/snapshot')foxy.snapshot(json);if(topic==='music/status')status.textContent=String(json);});
+    const detach=dj.attachStudio(studio,async track=>{studio.scene_import(track.name,track.score.source);studio.scene_select(track.name);dirty=true;lastFrame='';paint();});
+    if(!inherited){
+      let stageFrame=null;const stageButton=document.createElement('button');stageButton.textContent='Stage';
+      stageButton.onclick=()=>{if(stageFrame){stageFrame.hidden=false;return;}stageFrame=document.createElement('iframe');const stageUrl=new URL(location.href);stageUrl.searchParams.delete('studio');stageUrl.searchParams.delete('sudio');stageUrl.searchParams.delete('demo');stageUrl.searchParams.set('fromstudio','1');stageFrame.src=stageUrl;stageFrame.title='Rustel Stage';stageFrame.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:3000;background:#08111c';document.body.append(stageFrame);};root.querySelector('header').prepend(stageButton);
+      dj.openStudio=()=>{if(stageFrame)stageFrame.hidden=true;};window.addEventListener('message',event=>{if(event.source===stageFrame?.contentWindow&&event.origin===location.origin&&event.data?.type==='rustel-stage-close')stageFrame.hidden=true;});
+    }
+    if(inherited){const back=document.createElement('button');back.textContent='Back to stage';back.onclick=()=>parent.postMessage({type:'rustel-studio-close'},location.origin);root.querySelector('header').prepend(back);}
+    let startupAudioError=null;if(!inherited)audio.demos={Studio:{format:'javascript',studio:true,source,url:location.href,overrides:{}}};audio.demo='Studio';
+    if(!inherited)audio.demos.Studio.source=studio.source();const running=inherited?Promise.resolve():audio.load(audio.demos.Studio,'Studio').catch(error=>{startupAudioError=error;status.textContent=String(error);});let timer=null,resetting=false,pending=Promise.resolve(),dirty=true,lastSource=source,lastState='',lastFrame='',width=80,height=30,cw=8.4,ch=18;
     const report=error=>{status.textContent=String(error);console.error(error);};
     function resize(){const rect=canvas.getBoundingClientRect(),dpr=devicePixelRatio||1;canvas.width=Math.round(rect.width*dpr);canvas.height=Math.round(rect.height*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);ctx.font='14px ui-monospace,Consolas,monospace';ctx.textBaseline='top';cw=ctx.measureText('M').width;ch=18;width=Math.max(20,Math.min(300,Math.floor(rect.width/cw)));height=Math.max(10,Math.min(120,Math.floor(rect.height/ch)));dirty=true;lastFrame='';}
     new ResizeObserver(resize).observe(canvas);const fit=()=>{root.style.height=`${window.visualViewport?.height||innerHeight}px`;};window.visualViewport?.addEventListener('resize',fit);fit();resize();
@@ -73,17 +86,17 @@ export async function startStudio(audioVersion,studioVersion){
 if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'interactive'});audio.context.resume().catch(report);}pending=pending.then(async()=>{
       await running;
       if(command.type==='evaluate'){
-        try{await audio.load({format:'javascript',studio:true,source:command.source,url:location.href,overrides:{}},'Studio');await audio.enable();await audio.playback(true);studio.evaluated(command.request,command.revision,command.source,audio.generation,undefined);status.textContent='Playing';}
+        try{let generation;if(dj.active){generation=await dj.apply(studio.scene_name(),command.source);}else{await dj.direct();await audio.load({format:'javascript',studio:true,source:command.source,url:location.href,overrides:{}},'Studio');await audio.enable();await audio.playback(true);generation=audio.generation;}studio.evaluated(command.request,command.revision,command.source,generation,undefined);status.textContent=dj.active?'Scene applied in DJ set':'Playing';}
         catch(error){studio.evaluated(command.request,command.revision,command.source,audio.generation,String(error));report(error);}
-      }else if(command.type==='stop'){await audio.playback(false);status.textContent='Stopped';}
-      else if(command.type==='orbit-gain'||command.type==='slider'){audio.worker.postMessage({kind:'studio-control',generation:audio.generation,control:command});}
+      }else if(command.type==='stop'){if(dj.active)await dj.stop();else await audio.playback(false);status.textContent='Stopped';}
+      else if(command.type==='orbit-gain'||command.type==='slider'){const target=dj.active?dj.primary?.host:audio;if(target)target.worker.postMessage({kind:'studio-control',generation:target.generation,control:command});}
       else if(command.type==='unsupported'){report(command.message);}
       dirty=true;
     }).catch(report);}}
     const demoSelect=root.querySelector('#studio-demo'),loadDemo=root.querySelector('#load-demo');
     let demos=[];
     catalogue.then(async entries=>{
-      demos=entries;demoSelect.replaceChildren(...entries.map(entry=>{const option=document.createElement('option');option.value=entry.name;option.textContent=entry.name;return option;}));demoSelect.disabled=false;loadDemo.disabled=false;
+      demos=entries;await dj.catalogue();for(const track of dj.tracks)studio.scene_import(track.name,track.score.source);if(inherited?.active&&dj.primary)studio.scene_select(dj.tracks[dj.queue[dj.primary.entry].track].name);demoSelect.replaceChildren(...entries.map(entry=>{const option=document.createElement('option');option.value=entry.name;option.textContent=entry.name;return option;}));demoSelect.disabled=false;loadDemo.disabled=false;
       const requested=new URLSearchParams(location.search).get('demo');
       if(requested!==null){
         const entry=resolveDemo(entries,requested);
@@ -109,7 +122,7 @@ if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'i
       }catch(error){if(reuse)linkedDemoError=String(error);report(error);}finally{loadDemo.disabled=false;}
     }
     loadDemo.onclick=()=>openDemo(demos.find(entry=>entry.name===demoSelect.value));
-    root.querySelector('#play').onclick=()=>{event(()=>studio.play());};
+    root.querySelector('#play').onclick=()=>{audio.context ||= new AudioContext({latencyHint:'interactive'});audio.context.resume().catch(report);event(()=>studio.play());};
     root.querySelector('#reset').onclick=async()=>{
       if(resetting||!window.confirm('Reset Studio? This replaces all scores with the starter score and restores the default layout.'))return;
       const button=root.querySelector('#reset');button.disabled=true;
@@ -121,7 +134,7 @@ if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'i
         for(const key of keys)if(key?.startsWith('rustel-studio-file:')||key==='rustel-studio-workspace-v1'||key==='rustel-studio-draft-v1')localStorage.removeItem(key);
         localStorage.setItem('rustel-studio-file:browser/live.strudel',starter);
         const url=new URL(location.href);url.searchParams.delete('demo');url.searchParams.delete('sudio');url.searchParams.set('studio','');history.replaceState(null,'',url);
-        audio.close();location.reload();
+        if(!inherited){dj.close();audio.close();}location.reload();
       }catch(error){resetting=false;button.disabled=false;report(error);}
     };
     root.querySelector('#zen').onclick=()=>event(()=>studio.toggle_zen());
@@ -150,7 +163,7 @@ if(command.type==='evaluate'){audio.context ||= new AudioContext({latencyHint:'i
     await running.catch(report);
     foxy.enable();
     if(!audio.error&&!startupAudioError&&!linkedDemoError)status.textContent='Ready · Play evaluates the score';
-    let audioSequence=0,eventGeneration=0,lastEvent=0,lastIdlePaint=0;timer=setInterval(()=>{try{audio.publish();if(audio.generation!==eventGeneration){eventGeneration=audio.generation;lastEvent=0;}const events=audio.events.filter(e=>e.id>=lastEvent);if(events.length){lastEvent=Math.max(...events.map(e=>e.id))+1;studio.events(JSON.stringify(events),audio.generation,audio.frame/audio.sampleRate,audio.metadata?.cps||.5);}if(audio.analyser&&audio.playing){const samples=new Float32Array(4096);audio.analyser.fftSize=4096;audio.analyser.getFloatTimeDomainData(samples);studio.audio(JSON.stringify({master:Array.from(samples),visuals:audio.visuals||[]}),audio.generation,++audioSequence,audio.frame/audio.sampleRate,audio.sampleRate);}studio.transport(audio.playing,audio.generation,audio.frame/audio.sampleRate*(audio.metadata?.cps||.5),audio.metadata?.cps||.5);dispatch();const state=studio.state();if(state!==lastState){lastState=state;localStorage.setItem('rustel-studio-workspace-v1',state);}if(audio.gain)audio.gain.gain.value=audio.volume*studio.gain();const next=studio.source();if(next!==lastSource){lastSource=next;localStorage.setItem('rustel-studio-file:browser/live.strudel',next);dirty=true;}if(dirty||audio.playing||Date.now()-lastIdlePaint>250){paint();dirty=false;lastIdlePaint=Date.now();}}catch(e){report(e);}},100);
-    window.addEventListener('pagehide',()=>{clearInterval(timer);if(!resetting)audio.close();studio.free();},{once:true});
+    let audioSequence=0,eventGeneration=0,lastEvent=0,lastIdlePaint=0;timer=setInterval(()=>{try{const live=dj.active?(dj.decks.find(d=>d.entry>=0&&dj.tracks[dj.queue[d.entry].track].name===studio.scene_name())||dj.primary)?.host||audio:audio;if(!dj.hasSet)audio.publish();if(`${live.session}:${live.generation}`!==eventGeneration){eventGeneration=`${live.session}:${live.generation}`;lastEvent=0;}const events=live.events.filter(e=>e.id>=lastEvent);if(events.length){lastEvent=Math.max(...events.map(e=>e.id))+1;studio.events(JSON.stringify(events),live.generation,live.frame/live.sampleRate,live.metadata?.cps||.5);}if(live.analyser&&audio.playing){const samples=new Float32Array(4096);live.analyser.fftSize=4096;live.analyser.getFloatTimeDomainData(samples);studio.audio(JSON.stringify({master:Array.from(samples),visuals:live.visuals||[]}),live.generation,++audioSequence,live.frame/live.sampleRate,live.sampleRate);}studio.transport(dj.active||(!dj.hasSet&&audio.playing),live.generation,live.frame/live.sampleRate*(live.metadata?.cps||.5),live.metadata?.cps||.5);dispatch();const state=studio.state();if(state!==lastState){lastState=state;localStorage.setItem('rustel-studio-workspace-v1',state);}if(dj.active&&dj.master){dj.master.gain.value=audio.volume*studio.gain();if(dj.primary)studio.scene_audible(dj.tracks[dj.queue[dj.primary.entry].track].name);}else if(audio.gain)audio.gain.gain.value=audio.volume*studio.gain();const next=studio.source();if(next!==lastSource){lastSource=next;localStorage.setItem('rustel-studio-file:browser/live.strudel',next);dirty=true;}if(dirty||audio.playing||Date.now()-lastIdlePaint>250){paint();dirty=false;lastIdlePaint=Date.now();}}catch(e){report(e);}},100);
+    window.addEventListener('pagehide',()=>{clearInterval(timer);unsubscribe();detach();if(!inherited&&!resetting){dj.close();audio.close();}studio.free();},{once:true});
   }catch(error){fail(error);}
 }

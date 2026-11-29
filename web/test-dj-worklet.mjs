@@ -1,0 +1,14 @@
+import assert from 'node:assert/strict';import vm from 'node:vm';import fs from 'node:fs';
+let Processor;
+const context=vm.createContext({currentFrame:0,AudioWorkletProcessor:class{constructor(){this.port={postMessage(){}};}},registerProcessor(_name,klass){Processor=klass;}});
+vm.runInContext(fs.readFileSync(new URL('./audio-worklet.js',import.meta.url),'utf8'),context);
+const node=new Processor();const send=data=>node.port.onmessage({data});
+send({kind:'reset',generation:1});
+for(let i=0;i<3;i++)send({kind:'chunk',generation:1,pcm:new Float32Array(1024).fill(.25)});
+send({kind:'play',playing:true,atFrame:256});
+const output=()=>[new Float32Array(128),new Float32Array(128)];
+let out=output();node.process([], [out]);assert(out[0].every(x=>x===0));assert.equal(node.frame,0);
+context.currentFrame=256;out=output();node.process([], [out]);assert(out[0].every(x=>x===.25));assert.equal(node.frame,128);
+send({kind:'play',playing:false});out=output();node.process([], [out]);assert(out[0].every(x=>x===0));assert.equal(node.frame,128);
+send({kind:'reset',generation:2});send({kind:'chunk',generation:1,pcm:new Float32Array(1024).fill(1)});assert.equal(node.queue.length,0);
+console.log('PASS: scheduled worklet starts share the audio device clock; pause and stale generations stay silent');

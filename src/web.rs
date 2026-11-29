@@ -139,3 +139,19 @@ impl FoxyRenderer {
         Ok(result.into())
     }
 }
+
+/// Open the browser DJ workspace without restarting the audio runtime.
+pub fn open_dj(){if let Some(window)=web_sys::window(){if let Ok(event)=web_sys::CustomEvent::new("rustel-dj-open"){let _=window.dispatch_event(&event);}}}
+#[wasm_bindgen]
+pub fn dj_stage(json:&str){
+    crate::bridge::receive_local("music/dj-stage",json);
+    if let Ok(value)=serde_json::from_str::<serde_json::Value>(json) && let Some(primary)=value["primary"].as_str(){
+        FOXY_SETTINGS.with(|slot|{if let Some(settings)=slot.borrow().as_ref(){settings.lock().unwrap().session=primary.into();}});
+    }
+}
+
+pub fn open_studio(){if let Some(window)=web_sys::window(){
+    if js_sys::Reflect::has(window.as_ref(),&JsValue::from_str("rustelDJ")).unwrap_or(false){
+        if let Ok(event)=web_sys::CustomEvent::new("rustel-studio-open"){let _=window.dispatch_event(&event);}
+    }else{let _=window.location().set_search("?studio");}
+}}

@@ -79,7 +79,7 @@ pub(crate) struct MusicApp {
 }
 impl MusicApp {
     #[cfg(target_arch = "wasm32")]
-    fn dj_button(&self,_:&mut Context<Self>)->AnyElement {div().into_any_element()}
+    fn dj_button(&self,_:&mut Context<Self>)->AnyElement {Button::new("web-dj").label("DJ").on_click(|_,_,_|crate::web::open_dj()).into_any_element()}
     #[cfg(not(target_arch = "wasm32"))]
     fn service_studio(&mut self, cx: &mut Context<Self>) {
         let requests = self
@@ -127,7 +127,7 @@ impl MusicApp {
     fn open_studio(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_arch = "wasm32")]
         if let Some(browser) = web_sys::window() {
-            let _ = browser.location().set_search("?studio");
+            crate::web::open_studio();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {

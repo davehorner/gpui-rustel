@@ -128,6 +128,25 @@ pub fn receive_local(topic: &str, text: &str) {
         };
         let mut state = shared.lock().unwrap();
         match topic {
+            "music/dj-stage" => {
+                if text.len()>2*1024*1024{return;}
+                if let Ok(packet)=serde_json::from_str::<serde_json::Value>(text){
+                    if packet["reset"].as_bool()==Some(true){state.dj_stage=None;state.sessions.retain(|id,_|!id.starts_with("dj-deck-web-"));return;}
+                    let Some(cycle)=packet["cycle"].as_f64().filter(|v|v.is_finite()&&*v>=0.) else{return};
+                    let Some(cps)=packet["cps"].as_f64().filter(|v|v.is_finite()&&*v>0.) else{return};
+                    let mut layers=Vec::new();
+                    for layer in packet["layers"].as_array().into_iter().flatten().take(2){
+                        let Ok(mut snapshot)=serde_json::from_value::<Snapshot>(layer["snapshot"].clone())else{continue};
+                        let id=snapshot.session.clone();
+                        state.receive_snapshot(snapshot);
+                        let Some(snapshot)=state.sessions.get(&id).map(|s|s.value.clone())else{continue};
+                        layers.push(crate::dj_stage::Layer{index:layer["index"].as_u64().unwrap_or(0) as usize,title:layer["title"].as_str().unwrap_or("Song").into(),start:layer["start"].as_f64().unwrap_or(0.),end:layer["end"].as_f64().unwrap_or(cycle),gain:layer["gain"].as_f64().unwrap_or(0.) as f32,snapshot});
+                    }
+                    let stage=state.dj_stage.get_or_insert_with(||Arc::new(Mutex::new(crate::dj_stage::Stage::default())));
+                    let mut stage=stage.lock().unwrap();
+                    if packet["paused"].as_bool()==Some(true){stage.stop();}else{stage.update(cycle,cps,layers);}
+                }
+            }
             "music/status" => state.status = text.chars().take(512).collect(),
             music_link::SNAPSHOT_TOPIC => {
                 if text.len() <= 2 * 1024 * 1024

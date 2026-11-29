@@ -43,7 +43,13 @@ try {
     });
     parent.postMessage({type:'rustel-foxy-ready'},location.origin);
     await firstFrame;diag.appReady();
-  } else if(local){await firstFrame;diag.phase('Preparing audio and instruments');const {LocalAudioHost}=await import('./audio-host.js?v=__AUDIO_HOST_VERSION__');const audio=new LocalAudioHost(wasm);const {mountConsole}=await import('./console.js?v=__VIEWER_VERSION__');mountConsole(audio);window.addEventListener('pagehide',()=>audio.close(),{once:true});try{await audio.start();}catch(error){audio.failure(String(error));diag.phase(`Audio unavailable: ${error}`);}}
+  } else if(local){await firstFrame;diag.phase('Preparing audio and instruments');const {LocalAudioHost}=await import('./audio-host.js?v=__AUDIO_HOST_VERSION__');const inherited=window.parent!==window?window.parent.rustelDJ:null;
+    if(inherited){
+      window.rustelDJ=inherited;const unsubscribe=inherited.subscribe((topic,json)=>{if(topic==='music/dj-stage')wasm.dj_stage(json);else if(['music/snapshot','music/audio','music/status','music/response'].includes(topic))wasm.local_message(topic,json);});
+      window.addEventListener('rustel-command',event=>parent.dispatchEvent(new parent.CustomEvent('rustel-command',{detail:event.detail})));
+      window.addEventListener('rustel-dj-open',()=>inherited.open());window.addEventListener('rustel-studio-open',()=>parent.postMessage({type:'rustel-stage-close'},location.origin));
+      window.addEventListener('pagehide',unsubscribe,{once:true});if(inherited.hasSet)inherited.publish(!inherited.active);else inherited.base.publish();
+    }else{const audio=new LocalAudioHost(wasm);const {mountConsole}=await import('./console.js?v=__VIEWER_VERSION__');mountConsole(audio);const {WebDj,studioOverlay}=await import('./dj.js?v=__AUDIO_HOST_VERSION__');const dj=new WebDj(audio,LocalAudioHost,wasm);window.rustelDJ=dj;studioOverlay(dj);window.addEventListener('pagehide',()=>{dj.close();audio.close();},{once:true});try{await audio.start();}catch(error){audio.failure(String(error));diag.phase(`Audio unavailable: ${error}`);}}}
   if(!local)await firstFrame;diag.appReady();
   }
 }catch(error){diag.fail(error);if(params.get('inlinefoxy')==='pool')parent.postMessage({type:'foxy-error',message:String(error)},location.origin);}
