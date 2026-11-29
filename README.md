@@ -161,4 +161,4 @@ perspective varyings to work around the reproduced Adreno pipeline failure.
 
 Studio 3D Foxy cameras require a click or tap to select the view before dragging or zooming. Clicking elsewhere or using a menu releases camera focus. Unselected wheel/touch drags scroll the editor. Menus and logs cover only their overlapping area; the rest of each 3D view stays visible, using the shared renderer.
 
-The web Stage and Studio now include the scene DJ queue: choose **DJ**, start a set, and select a song to edit its Studio scene without stopping playback. Opening Studio from the Stage preserves the shared browser audio output. Ordinary Apply remains direct playback outside a DJ set. See [DJ mode](docs/dj-mode.md).
+The web Stage and Studio now include the scene DJ queue: choose **DJ**, start a set, and select a song to edit its Studio scene without stopping playback. Studio, Stage, and the shared Foxy renderer stay in one document with direct calls; switching surfaces preserves the browser audio output and editor drafts. Ordinary Apply remains direct playback outside a DJ set. See [DJ mode](docs/dj-mode.md).

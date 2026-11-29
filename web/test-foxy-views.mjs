@@ -37,3 +37,17 @@ canvas.onwheel(e({deltaY:100}));assert.equal(canvas.dataset.camera,selectedCamer
 assert(view.style.clipPath.includes('v180'),'only uncovered area is composited');
 host.dispose();
 console.log('PASS: click selects camera, unselected wheel scrolls editor, overlays retain view and release camera');
+// The 3D pool calls a renderer object directly, with one frame in flight.
+let tick,createdRenderers=0,startedView=null,painted=0;
+const nativeSetInterval=globalThis.setInterval,nativeClearInterval=globalThis.clearInterval;
+globalThis.setInterval=fn=>(tick=fn,1);globalThis.clearInterval=()=>{};
+globalThis.devicePixelRatio=1;globalThis.ImageData=class{constructor(pixels,width,height){Object.assign(this,{pixels,width,height});}};
+globalThis.document.createElement=tag=>{assert.notEqual(tag,'iframe');const node=element();node.getContext=()=>({putImageData(){painted++;}});return node;};
+const directRoot=element();directRoot.addEventListener=()=>{};directRoot.removeEventListener=()=>{};
+const renderer={snapshot(){},start(json){assert.equal(startedView,null);startedView=JSON.parse(json);},take(){const v=startedView;if(!v)return null;startedView=null;return{id:v.id,width:v.width,height:v.height,fit:4.8,pixels:new Uint8Array(v.width*v.height*4)};}};
+const direct=createFoxyViews(directRoot,editor,{createRenderer:async()=>{createdRenderers++;return renderer;}});
+direct.update([{id:'direct',x:0,y:0,width:80,height:20,all:true}],8,18);direct.enable();await new Promise(resolve=>setImmediate(resolve));
+direct.snapshot('{}');tick();assert(startedView);tick();assert.equal(painted,1);assert.equal(createdRenderers,1);
+direct.update([],8,18);tick();assert.equal(startedView,null);direct.dispose();
+globalThis.setInterval=nativeSetInterval;globalThis.clearInterval=nativeClearInterval;
+console.log('PASS: direct shared renderer draws without an iframe and retires hidden views');

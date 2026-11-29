@@ -150,8 +150,4 @@ pub fn dj_stage(json:&str){
     }
 }
 
-pub fn open_studio(){if let Some(window)=web_sys::window(){
-    if js_sys::Reflect::has(window.as_ref(),&JsValue::from_str("rustelDJ")).unwrap_or(false){
-        if let Ok(event)=web_sys::CustomEvent::new("rustel-studio-open"){let _=window.dispatch_event(&event);}
-    }else{let _=window.location().set_search("?studio");}
-}}
+pub fn open_studio(){if let Some(window)=web_sys::window(){if let Ok(event)=web_sys::CustomEvent::new("rustel-studio-open"){let _=window.dispatch_event(&event);}}}

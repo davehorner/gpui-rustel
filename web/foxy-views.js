@@ -26,17 +26,24 @@ export class ViewQueue {
   next(){if(this.busy||!this.ids.length)return null;return this.busy=this.ids[this.cursor++%this.ids.length];}
   complete(id){if(this.busy===id)this.busy=null;}
 }
-export function createFoxyViews(root,editor){
+export function createFoxyViews(root,editor,options={}){
   const visible=new Map(),cameras=new Map(),queue=new ViewQueue();
   let selected=null,interactive=true;
-  let worker=null,ready=false,failed=false,lastSnapshot=null,lastDispatch=0,disposed=false,enabled=false;
-  const send=data=>worker?.contentWindow.postMessage(data,location.origin);
+  let renderer=null,starting=false,ready=false,failed=false,lastSnapshot=null,lastDispatch=0,disposed=false,enabled=false;
+  const send=data=>{
+    if(!renderer||disposed)return;
+    try{
+      if(data.type==='foxy-snapshot')renderer.snapshot(data.json);
+      else if(data.type==='foxy-render')renderer.start(JSON.stringify(data.view));
+      else if(data.type==='foxy-poll'){const frame=renderer.take();if(frame)accept({type:'foxy-frame',...frame});}
+    }catch(error){accept({type:'foxy-error',message:String(error)});}
+  };
   const snapshot=json=>{lastSnapshot=json;if(ready)send({type:'foxy-snapshot',json});};
-  function boot(){
-    if(worker||disposed||!enabled)return;
-    worker=document.createElement('iframe');worker.title='Shared Foxy renderer';worker.dataset.foxyRenderer='';worker.setAttribute('aria-hidden','true');
-    const url=new URL(location.href);url.search='?inlinefoxy=pool&safe=1&materials=compact';worker.src=url.href;
-    worker.style.cssText='position:fixed;left:-10000px;top:0;width:1px;height:1px;border:0;pointer-events:none';root.append(worker);
+  async function boot(){
+    if(renderer||starting||disposed||!enabled)return;starting=true;
+    try{renderer=await (options.createRenderer?.()||window.rustelApp.renderer());if(disposed)return;ready=true;if(lastSnapshot)send({type:'foxy-snapshot',json:lastSnapshot});}
+    catch(error){accept({type:'foxy-error',message:String(error)});}
+    finally{starting=false;}
   }
   function select(id){
     selected=id;
@@ -114,11 +121,8 @@ export function createFoxyViews(root,editor){
     if(selected&&!visible.has(selected))select(null);
     queue.update([...visible.keys()]);if(visible.size)boot();
   }
-  const onMessage=event=>{
-    if(event.source!==worker?.contentWindow||event.origin!==location.origin)return;
-    const data=event.data;
-    if(data?.type==='foxy-ready'){ready=true;if(lastSnapshot)send({type:'foxy-snapshot',json:lastSnapshot});}
-    else if(data?.type==='foxy-frame'){
+  const accept=data=>{
+    if(data?.type==='foxy-frame'){
       queue.complete(data.id);const view=visible.get(data.id);if(!view)return;
       const b=view.element.getBoundingClientRect(),wanted=renderSize(b.width,b.height,devicePixelRatio||1);
       if(data.width!==wanted.width||data.height!==wanted.height)return;
@@ -131,7 +135,6 @@ export function createFoxyViews(root,editor){
       console.error(data.message);
     }
   };
-  window.addEventListener('message',onMessage);
   const timer=setInterval(()=>{
     if(!ready||failed||disposed)return;
     if(queue.busy){send({type:'foxy-poll'});return;}
@@ -139,7 +142,7 @@ export function createFoxyViews(root,editor){
     const id=queue.next();if(!id)return;
     const view=visible.get(id),bounds=view.element.getBoundingClientRect(),size=renderSize(bounds.width,bounds.height,devicePixelRatio||1);lastDispatch=Date.now();send({type:'foxy-render',view:{id,...size,pixel_ratio:size.height/Math.max(1,bounds.height),slot:view.region.slot,all:view.region.all,camera:view.camera}});
   },16);
-  const dispose=()=>{disposed=true;clearInterval(timer);window.removeEventListener('message',onMessage);root.removeEventListener('pointerdown',deselect,true);root.removeEventListener('keydown',keyDeselect,true);worker?.remove();for(const view of visible.values())view.element.remove();visible.clear();};
+  const dispose=()=>{disposed=true;clearInterval(timer);root.removeEventListener('pointerdown',deselect,true);root.removeEventListener('keydown',keyDeselect,true);for(const view of visible.values())view.element.remove();visible.clear();};
   window.addEventListener('pagehide',dispose,{once:true});
   return {snapshot,update,dispose,enable(){enabled=true;if(visible.size)boot();}};
 }

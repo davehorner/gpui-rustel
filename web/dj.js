@@ -153,8 +153,3 @@ export class WebDj {
   renderClock(){if(!this.clock)return;const cycle=this.now(),i=this.plan?.starts.findLastIndex(start=>start<=cycle)??0;const entry=this.queue[Math.max(0,i)];this.clock.textContent=`${this.active?'Playing':'Stopped'} · ${this.tracks[entry?.track]?.name||''} · ${(cycle/this.cps).toFixed(1)}s · next transition ${Math.max(0,((this.plan?.starts[i+1]??this.plan?.total??0)-cycle)/this.cps).toFixed(1)}s`;}
   close(){this.stop().catch(()=>{});for(const d of this.decks)d.host.close();this.master?.disconnect();window.removeEventListener('rustel-dj-open',this.onOpen);window.removeEventListener('rustel-command',this.onCommand);this.panel?.remove();}
 }
-export function studioOverlay(dj){
-  dj.openStudio=()=>{if(dj.overlay){dj.overlay.hidden=false;return;}const frame=document.createElement('iframe');const url=new URL(location.href);url.searchParams.delete('fromstudio');url.searchParams.set('studio','');url.searchParams.set('embedded','1');frame.src=url;frame.title='Rustel Studio';frame.style.cssText='position:fixed;inset:0;width:100%;height:100%;border:0;z-index:3000;background:#101216';document.body.append(frame);dj.overlay=frame;};
-  window.addEventListener('rustel-studio-open',dj.openStudio);
-  window.addEventListener('message',event=>{if(event.source===dj.overlay?.contentWindow&&event.origin===location.origin&&event.data?.type==='rustel-studio-close')dj.overlay.hidden=true;});
-}

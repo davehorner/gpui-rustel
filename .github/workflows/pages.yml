@@ -38,6 +38,7 @@ jobs:
         run: |
           node web/test-audio-host.mjs
           node web/test-dj.mjs
+          node web/test-app-shell.mjs
           node web/test-dj-worklet.mjs
           node web/test-startup.mjs
           node web/test-demo-catalog.mjs

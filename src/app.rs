@@ -529,7 +529,7 @@ impl MusicApp {
                 let jump = serde_json::json!({"source":s.source,"from":range.1,"to":range.0,"name":if s.demo.is_empty(){"Stage source.strudel"}else{&s.demo}});
                 if let Ok(Some(storage)) = browser.session_storage() {
                     if storage.set_item("rustel-studio-jump-v1", &jump.to_string()).is_ok() {
-                        let _ = browser.location().set_search("?studio");
+                        crate::web::open_studio();
                     }
                 }
             }
@@ -794,6 +794,11 @@ impl MusicApp {
 }
 impl Render for MusicApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_arch = "wasm32")]
+        if !self.settings.lock().unwrap().embedded_visible {
+            self.viewport.update(cx,|viewport,cx|viewport.set_visible(false,cx));
+            return div().size_full().into_any_element();
+        }
         if self.settings.lock().unwrap().embedded {
             let visible = self.settings.lock().unwrap().embedded_visible;
             self.viewport
