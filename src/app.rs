@@ -844,6 +844,8 @@ impl Render for MusicApp {
             let status = studio.read(cx).status.clone();
             let play = studio.clone();
             let stop = studio.clone();
+            let keyboard = studio.clone();
+            let keyboard_open = studio.read(cx).touch_keys_open();
             return div()
                 .size_full()
                 .flex()
@@ -855,6 +857,7 @@ impl Render for MusicApp {
                         .flex()
                         .gap_2()
                         .p_2()
+                        .when(narrow, |row| row.flex_wrap())
                         .when(self.dj.active, |row| row
                             .child(div().child(format!("Scene set · {} · {}",if self.dj.auto{"Auto crossfade"}else{"Manual"},crate::dj::clock(self.dj.cycle*240./crate::dj::BPM)))))
                         .child(Button::new("studio-back").label("Stage").on_click(
@@ -880,6 +883,9 @@ impl Render for MusicApp {
                             move |_, _, cx| stop.update(cx, |studio, cx| studio.stop(cx)),
                         ))
                         .child(self.dj_button(cx))
+                        .child(Button::new("studio-keyboard").label(if keyboard_open { "Hide keyboard" } else { "Keyboard" }).on_click(move |_, window, cx| {
+                            keyboard.update(cx, |studio, cx| studio.toggle_touch_keys(window, cx));
+                        }))
                         .child("Studio · native GPUI · shared runtime"),
                 )
                 .when(self.dj.active,|view|view.child(div().px_2().pb_1().text_xs().child(self.dj_scene_status())))
@@ -1187,7 +1193,7 @@ impl Render for MusicApp {
         let mut source = div()
             .id("source-lanes")
             .w(px(if narrow { f32::from(window.viewport_size().width).min(360.) } else { f32::from(window.viewport_size().width) * 0.48 }))
-            .text_size(px(12.)).line_height(px(17.)).font_family("monospace")
+            .text_size(px(12.)).line_height(px(17.)).font_family(if cfg!(target_os = "android") { "Droid Sans Mono" } else { "monospace" })
             .flex_shrink_0()
             .h_full()
             .overflow_y_scroll()

@@ -212,9 +212,11 @@ Native dev builds retain shader-compiler optimization. See
 
 ## Native Android prototype
 
-An isolated ARM64 APK target now runs native GPUI, Rustel audio and an animated
-Nightshade Fox on Android, with a loopback scene MCP server accessible over USB.
+The ARM64 APK opens the shared GPUI Rustel Stage, Studio and DJ application with
+in-process Rustel audio and native Nightshade Vulkan rendering. Its music, Studio,
+DJ and scene MCP tools are accessible over USB forwarding.
 Build it with `python android/build.py`. See [Android build, MCP and hardware
-validation](android/README.md) for the tested Adreno compatibility path and current
-prototype limitations. This is not yet a startup-performance improvement or the
-complete desktop editor/DJ interface.
+validation](android/README.md) for the tested native Vulkan shader fixes and current
+prototype limitations. Core playback, score execution, lifecycle and two-deck
+crossfading have passed phone checks; long sessions and broader device coverage
+still need validation. This does not yet demonstrate a startup-performance improvement.

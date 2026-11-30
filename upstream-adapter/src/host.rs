@@ -218,8 +218,16 @@ fn inspect_score(
 pub struct ScoreValidator {
     config: Arc<std::sync::Mutex<Config>>,
     busy: Arc<AtomicBool>,
+    callback: Option<Arc<dyn Fn(&str) -> Result<serde_json::Value, String> + Send + Sync>>,
 }
 impl ScoreValidator {
+    /// Validate with an in-process host while retaining the same bounded job seam.
+    pub fn from_callback(
+        config: Config,
+        callback: impl Fn(&str) -> Result<serde_json::Value, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self { config: Arc::new(std::sync::Mutex::new(config)), busy: Arc::new(AtomicBool::new(false)), callback: Some(Arc::new(callback)) }
+    }
     pub fn validate(&self, text: &str) -> Result<serde_json::Value, String> {
         if self
             .busy
@@ -235,6 +243,9 @@ impl ScoreValidator {
             }
         }
         let _reset = Reset(self.busy.clone());
+        if let Some(callback) = &self.callback {
+            return callback(text);
+        }
         let config = self
             .config
             .lock()
@@ -391,6 +402,7 @@ impl Hosted {
         let validator = ScoreValidator {
             config: Arc::new(std::sync::Mutex::new(config.clone())),
             busy: Arc::new(AtomicBool::new(false)),
+            callback: None,
         };
         let validation_config = validator.config.clone();
         let refresh_validator=validator.clone();
@@ -686,5 +698,34 @@ mod catalogue_tests {
             "console.log('\\r\\n')",
             "console.log('\\n')"
         ));
+    }
+}
+
+#[cfg(test)]
+mod embedded_validation_tests {
+    use super::*;
+    #[test]
+    fn callback_validation_is_exclusive_and_recovers_after_error_without_a_child() {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let callback_entered = entered.clone();
+        let callback_release = release.clone();
+        let validator = ScoreValidator::from_callback(Config {
+            executable: PathBuf::from("no-child-process-for-embedded-validation"),
+            score: PathBuf::from("no-score-file-required"), silent: true, demo_dir: None,
+        }, move |source| {
+            if source == "hold" {
+                callback_entered.wait(); callback_release.wait();
+                return Err("invalid score".into());
+            }
+            Ok(serde_json::json!({"source":source}))
+        });
+        let worker_validator = validator.clone();
+        let worker = thread::spawn(move || worker_validator.validate("hold"));
+        entered.wait();
+        assert_eq!(validator.validate("other").unwrap_err(), "A Studio validation is already running");
+        release.wait();
+        assert_eq!(worker.join().unwrap().unwrap_err(), "invalid score");
+        assert_eq!(validator.validate("good").unwrap(), serde_json::json!({"source":"good"}));
     }
 }

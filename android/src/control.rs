@@ -4,6 +4,17 @@ use std::time::Instant;
 
 pub static FOREGROUND: AtomicBool = AtomicBool::new(false);
 pub static NATIVE_START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+pub static SAFE_AREA: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rustel_android_RustelActivity_nativeInsets(
+    _: *mut std::ffi::c_void, _: *mut std::ffi::c_void,
+    top: f32, bottom: f32, left: f32, right: f32,
+) {
+    for (slot, value) in SAFE_AREA.iter().zip([top, bottom, left, right]) {
+        slot.store(value.max(0.).to_bits(), Ordering::Release);
+    }
+}
 
 pub struct Control {
     pub playing: AtomicBool,
@@ -58,4 +69,5 @@ pub extern "system" fn Java_dev_rustel_android_RustelActivity_nativeForeground(
     foreground: u8,
 ) {
     FOREGROUND.store(foreground != 0, Ordering::Release);
+    gpui_rustel_app::android::set_foreground(foreground != 0);
 }

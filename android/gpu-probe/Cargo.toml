@@ -1,0 +1,30 @@
+[package]
+name = "rustel-gpu-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+wgpu = { version = "=29.0.4", default-features = false, features = ["std", "vulkan", "wgsl"] }
+pollster = "0.4"
+bytemuck = "1"
+log = "0.4"
+
+[profile.dev]
+debug = 0
+
+[patch.crates-io]
+wgpu-hal = { path = "../vendor/wgpu-hal" }
+
+[profile.release]
+opt-level = 1
+debug = 0
+
+[profile.prototype]
+inherits = "release"
+opt-level = 1
+codegen-units = 16
+lto = false
+strip = "debuginfo"

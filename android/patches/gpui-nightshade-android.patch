@@ -1,0 +1,17 @@
+diff --git a/crates/gpui-nightshade-components/src/viewport.rs b/crates/gpui-nightshade-components/src/viewport.rs
+--- a/crates/gpui-nightshade-components/src/viewport.rs
++++ b/crates/gpui-nightshade-components/src/viewport.rs
+@@ -505,6 +505,13 @@
+                 canvas(
+                     move |bounds, window, cx| {
+                         let scale = window.scale_factor();
++                        // Bound native mobile render buffers, preserving aspect ratio.
++                        // GPUI still paints the controls at device resolution.
++                        #[cfg(target_os = "android")]
++                        let scale = scale.min((230_400. / (
++                            f32::from(bounds.size.width).max(1.) *
++                            f32::from(bounds.size.height).max(1.)
++                        )).sqrt());
+                         let _ = entity.update(cx, |this, _| {
+                             #[cfg(target_arch = "wasm32")]
+                             viewport_touch_bounds(

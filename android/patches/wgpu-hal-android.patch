@@ -1,0 +1,98 @@
+diff --git a/Cargo.toml b/Cargo.toml
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -48,6 +48,9 @@
+ 
+ [package.metadata.cargo-machete]
+ ignored = ["cfg_aliases"]
++
++[target.'cfg(target_os = "android")'.dependencies.spirv-tools]
++version = "=0.13.3"
+ 
+ [features]
+ device_lost_panic = []
+diff --git a/src/vulkan/device.rs b/src/vulkan/device.rs
+--- a/src/vulkan/device.rs
++++ b/src/vulkan/device.rs
+@@ -660,7 +660,12 @@
+                 let mut temp_options;
+                 let options = if needs_temp_options {
+                     temp_options = self.naga_options.clone();
+-                    if !runtime_checks.bounds_checks {
++                    // Unchecked buffer codegen corrupts the internal indirect
++                    // validator on Adreno 619. Retain the adapter's checked policies.
++                    if !runtime_checks.bounds_checks
++                        && !(cfg!(target_os = "android")
++                            && self.shared.vendor_id == crate::auxil::db::qualcomm::VENDOR)
++                    {
+                         temp_options.bounds_check_policies = naga::proc::BoundsCheckPolicies {
+                             index: naga::proc::BoundsCheckPolicy::Unchecked,
+                             buffer: naga::proc::BoundsCheckPolicy::Unchecked,
+@@ -715,6 +720,37 @@
+                     naga::back::spv::write_vec(&module, &info, options, Some(&pipeline_options))
+                 }
+                 .map_err(|e| crate::PipelineError::Linkage(stage_flags, format!("{e}")))?;
++                #[cfg(target_os = "android")]
++                let spv = if self.shared.vendor_id == crate::auxil::db::qualcomm::VENDOR {
++                    // Inline functions and combine buffer access chains before
++                    // the Qualcomm Vulkan compiler consumes Naga output.
++                    use spirv_tools::opt::{Optimizer, Passes};
++                    let mut optimizer = spirv_tools::opt::create(None);
++                    optimizer
++                        .register_pass(Passes::DeadBranchElim)
++                        .register_pass(Passes::MergeReturn)
++                        .register_pass(Passes::InlineExhaustive)
++                        .register_pass(Passes::EliminateDeadFunctions)
++                        .register_pass(Passes::CombineAccessChains);
++                    optimizer
++                        .optimize(
++                            &spv,
++                            &mut |message| {
++                                log::debug!("SPIR-V optimizer: {message:?}");
++                            },
++                            None,
++                        )
++                        .map_err(|e| {
++                            crate::PipelineError::Linkage(
++                                stage_flags,
++                                format!("SPIR-V optimizer: {e}"),
++                            )
++                        })?
++                        .as_words()
++                        .to_vec()
++                } else {
++                    spv
++                };
+                 self.create_shader_module_impl(&spv, &None)?
+             }
+         };
+@@ -1751,7 +1787,10 @@
+                             file_name: d.file_name.as_ref(),
+                             language: naga::back::spv::SourceLanguage::WGSL,
+                         });
+-                if !desc.runtime_checks.bounds_checks {
++                if !desc.runtime_checks.bounds_checks
++                    && !(cfg!(target_os = "android")
++                        && self.shared.vendor_id == crate::auxil::db::qualcomm::VENDOR)
++                {
+                     naga_options.bounds_check_policies = naga::proc::BoundsCheckPolicies {
+                         index: naga::proc::BoundsCheckPolicy::Unchecked,
+                         buffer: naga::proc::BoundsCheckPolicy::Unchecked,
+@@ -1802,6 +1841,8 @@
+             super::PipelineCache,
+         >,
+     ) -> Result<super::RenderPipeline, crate::PipelineError> {
++        #[cfg(target_os = "android")]
++        log::info!("Creating native Vulkan render pipeline: {:?}", desc.label);
+         let dynamic_states = [
+             vk::DynamicState::VIEWPORT,
+             vk::DynamicState::SCISSOR,
+@@ -2099,6 +2140,8 @@
+             super::PipelineCache,
+         >,
+     ) -> Result<super::ComputePipeline, crate::PipelineError> {
++        #[cfg(target_os = "android")]
++        log::info!("Creating native Vulkan compute pipeline: {:?}", desc.label);
+         let compiled = self.compile_stage(
+             &desc.stage,
+             naga::ShaderStage::Compute,

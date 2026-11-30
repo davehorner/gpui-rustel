@@ -2,6 +2,11 @@
 from pathlib import Path
 import subprocess,sys
 ROOT=Path(__file__).resolve().parents[1]
+android_frontend=ROOT/'android/patches/gpui-nightshade-android.patch'
+renderer=ROOT/'vendor/gpui-nightshade'
+if android_frontend.exists() and (renderer/'.git').exists():
+    if subprocess.run(['git','apply','--reverse','--check',str(android_frontend)],cwd=renderer,capture_output=True).returncode==0:
+        subprocess.run(['git','apply','--reverse',str(android_frontend)],cwd=renderer,check=True)
 # The native Studio UI uses the same pinned, maintained host seam as WASM.
 subprocess.run([sys.executable,str(ROOT/'wasm-audio/prepare_engine.py')],check=True)
 subprocess.run(['git','submodule','update','--init','--depth','1','--','vendor/gpui-nightshade'],cwd=ROOT,check=True)

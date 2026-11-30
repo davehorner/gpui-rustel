@@ -10,9 +10,14 @@ crate-type = ["cdylib"]
 
 [workspace]
 
+[features]
+renderer-probe = []
+
 [dependencies]
+gpui-rustel-app = { package = "gpui-rustel", path = ".." }
+gpui-kit = { path = "../vendor/gpui-nightshade/upstream/gpui-component/crates/kit", default-features = false, features = ["component", "assets"] }
 gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
-gpui-mobile = { package = "gpui-pre-mobile", path = "vendor/gpui-mobile", default-features = false }
+gpui-mobile = { package = "gpui-pre-mobile", path = "vendor/gpui-mobile", default-features = false, features = ["clipboard"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 log = "0.4"
@@ -39,6 +44,8 @@ rquickjs = { version = "=0.14.0", git = "https://github.com/tzfm/rquickjs", rev 
 viewer = { path = "../vendor/gpui-nightshade/upstream/nightshade/apps/viewer", features = ["embedded-android"] }
 
 [patch.crates-io]
+crossterm = { path = "../wasm-studio/vendor/crossterm" }
+wgpu-hal = { path = "vendor/wgpu-hal" }
 gpui-pre = { path = "../vendor/gpui-nightshade/upstream/gpui-snapshot/gpui" }
 gpui-pre-wgpu = { path = "../vendor/gpui-nightshade/upstream/gpui-snapshot/gpui-wgpu" }
 

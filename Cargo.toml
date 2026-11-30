@@ -10,7 +10,6 @@ name = "gpui_rustel_app"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-gpui-kit = { path = "vendor/gpui-nightshade/upstream/gpui-component/crates/kit" }
 web-time = "1"
 
 music-link = { path = "vendor/music-link" }
@@ -37,6 +36,13 @@ oxc_ast_visit = "0.144.0"
 oxc_parser = "0.144.0"
 oxc_span = "0.144.0"
 oxc_semantic = "0.144.0"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+gpui-kit = { path = "vendor/gpui-nightshade/upstream/gpui-component/crates/kit" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+log = "0.4"
+gpui-kit = { path = "vendor/gpui-nightshade/upstream/gpui-component/crates/kit", default-features = false, features = ["component", "assets"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 image = { version = "0.25", default-features = false }

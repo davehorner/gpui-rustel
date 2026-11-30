@@ -8,6 +8,8 @@ use crossterm::event::{
     MouseEventKind,
 };
 use gpui_kit::*;
+use gpui_kit::component::button::Button;
+use gpui_kit::prelude::FluentBuilder;
 use ratatui::{
     buffer::Buffer,
     style::{Color, Modifier},
@@ -62,6 +64,7 @@ pub struct DesktopStudio {
     master_gain_reply: Option<mpsc::Receiver<music_link::Response>>,
     pending: Option<Evaluation>,
     marked: Option<std::ops::Range<usize>>,
+    touch_keys: bool,
     pub status: String,
     foxy_pool: Option<crate::foxy_views::native::Pool>,
     foxy_cameras: std::collections::BTreeMap<String, crate::foxy_views::Camera>,
@@ -101,6 +104,7 @@ impl DesktopStudio {
             master_gain_reply: None,
             pending: None,
             marked: None,
+            touch_keys: false,
             status: "Studio · existing Rustel runtime".into(),
             foxy_pool: None,
             foxy_cameras: Default::default(),
@@ -292,6 +296,41 @@ impl DesktopStudio {
     pub fn draft_source(&self)->String {self.ui.source()}
     pub fn master_db(&self)->f32 {let gain=self.ui.gain();if gain<=0.{-60.}else{20.*gain.log10()}}
     pub fn set_master_db(&mut self,db:f32,cx:&mut Context<Self>){self.ui.host_master_gain_db(db.clamp(-60.,64.));cx.notify();}
+    pub fn touch_keys_open(&self) -> bool { self.touch_keys }
+    pub fn toggle_touch_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.touch_keys = !self.touch_keys;
+        if self.touch_keys {
+            window.focus(&self.focus, cx);
+            window.request_virtual_keyboard();
+        } else {
+            window.dismiss_virtual_keyboard();
+        }
+        cx.notify();
+    }
+    fn navigation_key(&self, id: &'static str, label: &'static str, code: KeyCode, modifiers: KeyModifiers, cx: &mut Context<Self>) -> Button {
+        Button::new(id).label(label).on_click(cx.listener(move |view, _, window, cx| {
+            cx.stop_propagation();
+            window.focus(&view.focus, cx);
+            view.event(Event::Key(KeyEvent::new(code, modifiers)), cx);
+        }))
+    }
+    fn touch_keypad(&self, cx: &mut Context<Self>) -> AnyElement {
+        div().absolute().right_2().bottom_2().p_2().rounded_md()
+            .bg(rgb(0x182638)).border_1().border_color(rgb(0x58718c))
+            .flex().flex_col().gap_1()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_move(|_, _, cx| cx.stop_propagation())
+            .child(div().flex().gap_1()
+                .child(self.navigation_key("studio-key-esc", "Esc", KeyCode::Esc, KeyModifiers::NONE, cx))
+                .child(self.navigation_key("studio-key-up", "↑", KeyCode::Up, KeyModifiers::NONE, cx))
+                .child(self.navigation_key("studio-key-tab", "Tab", KeyCode::Tab, KeyModifiers::NONE, cx)))
+            .child(div().flex().gap_1()
+                .child(self.navigation_key("studio-key-left", "←", KeyCode::Left, KeyModifiers::NONE, cx))
+                .child(self.navigation_key("studio-key-down", "↓", KeyCode::Down, KeyModifiers::NONE, cx))
+                .child(self.navigation_key("studio-key-right", "→", KeyCode::Right, KeyModifiers::NONE, cx)))
+            .child(self.navigation_key("studio-key-evaluate", "Ctrl+Enter", KeyCode::Enter, KeyModifiers::CONTROL, cx))
+            .into_any_element()
+    }
     pub fn play(&mut self, cx: &mut Context<Self>) {
         let result = self.ui.play();
         self.event_result(result, cx);
@@ -574,6 +613,20 @@ impl DesktopStudio {
             serde_json::from_str(&self.ui.commands()).unwrap_or_default();
         for value in commands {
             match value["type"].as_str().unwrap_or("") {
+                #[cfg(target_os = "android")]
+                "clipboard-read" => {
+                    if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                        if let Err(error) = self.ui.event(Event::Paste(text)) {
+                            self.status = error;
+                        }
+                    }
+                }
+                #[cfg(target_os = "android")]
+                "clipboard-write" => {
+                    if let Some(text) = value["text"].as_str() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                }
                 "evaluate" => {
                     if self.scene_mode && self.dj_active {
                         if self.pending.is_some() || self.scene_launch.is_some(){self.status="A scene launch is still pending".into();continue;}
@@ -865,6 +918,7 @@ impl Render for DesktopStudio {
         let paint_entity = entity.clone();
         div()
             .size_full()
+            .relative()
             .track_focus(&self.focus)
             .key_context("RustelStudio")
             .overflow_hidden()
@@ -964,7 +1018,7 @@ impl Render for DesktopStudio {
                                 px(14.),
                                 &[TextRun {
                                     len: 1,
-                                    font: font("Consolas"),
+                                    font: font(if cfg!(target_os = "android") { "Droid Sans Mono" } else { "Consolas" }),
                                     color: rgb(0xabb2bf).into(),
                                     background_color: None,
                                     underline: None,
@@ -1016,6 +1070,7 @@ impl Render for DesktopStudio {
                 )
                 .size_full(),
             )
+            .when(self.touch_keys, |root| root.child(self.touch_keypad(cx)))
     }
 }
 fn color(c: Color, default: u32) -> Rgba {
@@ -1114,7 +1169,7 @@ fn paint(
             if text.trim().is_empty() || cell.modifier.contains(Modifier::HIDDEN) {
                 continue;
             }
-            let mut f = font("Consolas");
+            let mut f = font(if cfg!(target_os = "android") { "Droid Sans Mono" } else { "Consolas" });
             if cell.modifier.contains(Modifier::BOLD) {
                 f.weight = FontWeight::BOLD
             }

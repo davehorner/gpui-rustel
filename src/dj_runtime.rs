@@ -184,6 +184,11 @@ fn run(
         .map_err(|e| e.to_string())?;
     let (b, rb) = LiveScalarDevice::hosted_renderer(rate, 0, &[], LiveOutputOptions::default())
         .map_err(|e| e.to_string())?;
+    #[cfg(target_os = "android")]
+    {
+        log::info!("Android DJ output memory: A={:?}, B={:?}", a.memory(), b.memory());
+        crate::android::report_memory("DJ outputs prepared");
+    }
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => output::<f32>(&device, &config, [ra, rb], shared.clone()),
         cpal::SampleFormat::I16 => output::<i16>(&device, &config, [ra, rb], shared.clone()),
@@ -400,6 +405,8 @@ fn run(
             if !shared.stopped.load(Ordering::Acquire)
                 && let Some(request) = initial_request.take()
             {
+                #[cfg(target_os = "android")]
+                crate::android::report_memory("DJ sessions ready");
                 let _ = out.send(Output::Response(Response {
                     request,
                     accepted: true,
@@ -435,6 +442,8 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         .build_output_stream(
             *config,
             move |out: &mut [T], _| {
+                #[cfg(target_os = "android")]
+                if !crate::android::foreground() { out.fill(T::from_sample(0.)); return; }
                 for block in out.chunks_mut(256 * channels) {
                     let frames = block.len() / channels;
                     decks[0].render(&mut a[..frames * 2]);
@@ -509,7 +518,11 @@ fn deck_worker(
 ) -> Result<(), String> {
     let mut access = rustel_runtime::samples::ScoreSampleAccess::denied();
     access.permit_builtin_sources();
-    access.permit_local_root(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("demos"))?;
+    #[cfg(target_os = "android")]
+    let demos = crate::android::demos();
+    #[cfg(not(target_os = "android"))]
+    let demos = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("demos");
+    access.permit_local_root(demos)?;
     let mut session = Session::with_config(
         SessionConfig::default()
             .with_sample_rate(rate)

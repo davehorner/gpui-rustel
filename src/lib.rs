@@ -17,13 +17,13 @@ mod foxy_views;
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop_studio;
 mod model;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 mod native;
 mod provenance;
 mod stage;
 mod state;
 mod session_history;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 pub use native::run as run_native;
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -37,3 +37,8 @@ mod studio_mcp;
 mod dj_runtime;
 
 mod dj_stage;
+
+#[cfg(target_os = "android")]
+pub mod android;
+#[cfg(target_os = "android")]
+mod android_runtime;

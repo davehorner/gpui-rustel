@@ -76,7 +76,7 @@ index c72bf2f..828ba39 100644
      });
  }
 diff --git a/src/android/window.rs b/src/android/window.rs
-index b602f37..777e44d 100644
+index b602f37..7159062 100644
 --- a/src/android/window.rs
 +++ b/src/android/window.rs
 @@ -820,6 +820,8 @@ impl AndroidWindow {
@@ -115,3 +115,18 @@ index b602f37..777e44d 100644
      }
  }
  
+@@ -1569,6 +1582,14 @@ impl PlatformWindow for AndroidPlatformWindow {
+         self.input_handler.borrow_mut().take()
+     }
+ 
++    fn show_soft_keyboard(&self) {
++        super::jni::show_keyboard_android(crate::KeyboardType::Default);
++    }
++
++    fn hide_soft_keyboard(&self) {
++        super::jni::hide_keyboard_android();
++    }
++
+     fn text_input_state_changed(&self, change: gpui::TextInputStateChange) {
+         match change {
+             gpui::TextInputStateChange::FocusGained => {

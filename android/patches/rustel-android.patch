@@ -1,0 +1,170 @@
+diff --git a/crates/studio/Cargo.toml b/crates/studio/Cargo.toml
+--- a/crates/studio/Cargo.toml
++++ b/crates/studio/Cargo.toml
+@@ -88,7 +88,7 @@
+ unicode-segmentation = "1.12"
+ unicode-width = "0.2"
+ 
+-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
++[target.'cfg(not(any(target_arch = "wasm32", target_os = "android")))'.dependencies]
+ arboard = { version = "3.6", default-features = false }
+ 
+ [target.'cfg(unix)'.dependencies]
+diff --git a/crates/studio/src/editor/clipboard.rs b/crates/studio/src/editor/clipboard.rs
+--- a/crates/studio/src/editor/clipboard.rs
++++ b/crates/studio/src/editor/clipboard.rs
+@@ -53,13 +53,13 @@
+ ///
+ /// The arboard handle deliberately lives for the whole UI session: on Linux
+ /// the process that owns clipboard text may need to remain alive to serve it.
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+ pub struct PlatformClipboard {
+     system: Option<arboard::Clipboard>,
+     fallback: MemoryClipboard,
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+ impl fmt::Debug for PlatformClipboard {
+     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+         formatter
+@@ -70,14 +70,14 @@
+     }
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+ impl Default for PlatformClipboard {
+     fn default() -> Self {
+         Self::new()
+     }
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+ impl PlatformClipboard {
+     pub fn new() -> Self {
+         Self {
+@@ -91,7 +91,7 @@
+     }
+ }
+ 
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
+ impl Clipboard for PlatformClipboard {
+     fn get_text(&mut self) -> Result<String, ClipboardError> {
+         if let Some(system) = &mut self.system {
+@@ -170,16 +170,16 @@
+     }
+ }
+ 
+-#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+ std::thread_local! {
+     static BROWSER_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     static BROWSER_TEXT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+     static BROWSER_WRITE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+ }
+-#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+ #[derive(Debug, Default)]
+ pub struct PlatformClipboard;
+-#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+ impl PlatformClipboard {
+     pub fn new() -> Self {
+         Self
+@@ -197,7 +197,7 @@
+         BROWSER_WRITE.with(|write| write.borrow_mut().take())
+     }
+ }
+-#[cfg(target_arch = "wasm32")]
++#[cfg(any(target_arch = "wasm32", target_os = "android"))]
+ impl Clipboard for PlatformClipboard {
+     fn get_text(&mut self) -> Result<String, ClipboardError> {
+         BROWSER_READ.with(|read| read.set(true));
+diff --git a/crates/studio/src/app.rs b/crates/studio/src/app.rs
+--- a/crates/studio/src/app.rs
++++ b/crates/studio/src/app.rs
+@@ -3672,8 +3672,12 @@
+             Some(scenes) => scenes,
+             None => SceneSet::from_browser_source(source).map_err(|e| e.to_string())?,
+         };
+-        #[cfg(all(feature = "external-host", not(target_arch = "wasm32")))]
++        #[cfg(all(feature = "external-host", not(target_arch = "wasm32"), not(target_os = "android")))]
+         let workspace = tempfile::tempdir().map_err(|e| e.to_string())?;
++        #[cfg(all(feature = "external-host", target_os = "android"))]
++        let workspace = tempfile::Builder::new().prefix(".studio-")
++            .tempdir_in(std::env::current_dir().map_err(|e| e.to_string())?)
++            .map_err(|e| e.to_string())?;
+         #[cfg(all(feature = "external-host", not(target_arch = "wasm32")))]
+         scenes.host_directory(workspace.path().to_owned());
+         let worker = StudioWorker::browser().map_err(|e| e.message)?;
+@@ -3734,7 +3738,7 @@
+     pub fn cursor(&self) -> Option<(u16, u16)> {
+         self.cursor
+     }
+-    #[cfg(target_arch = "wasm32")]
++    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+     pub fn clipboard(&mut self) -> String {
+         PlatformClipboard::browser_text()
+     }
+@@ -3760,11 +3764,11 @@
+         self.app.flush_pending_evaluation();
+         self.app.flush_pending_sliders();
+         let mut commands = self.app.worker.browser_commands();
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+         if PlatformClipboard::take_browser_read() {
+             commands.push(serde_json::json!({"type":"clipboard-read"}));
+         }
+-        #[cfg(target_arch = "wasm32")]
++        #[cfg(any(target_arch = "wasm32", target_os = "android"))]
+         if let Some(text) = PlatformClipboard::take_browser_write() {
+             commands.push(serde_json::json!({"type":"clipboard-write","text":text}));
+         }
+diff --git a/crates/audio/src/live.rs b/crates/audio/src/live.rs
+--- a/crates/audio/src/live.rs
++++ b/crates/audio/src/live.rs
+@@ -54,7 +54,9 @@
+ }
+ 
+ /// Maximum simultaneously active/pending scalar voices in live playback.
+-pub const MAX_LIVE_VOICES: usize = 4096;
++// Native mobile retains the 128-voice default and 256-voice configurable
++// polyphony limits, with 512 pending/fading slots rather than the desktop 4096.
++pub const MAX_LIVE_VOICES: usize = if cfg!(target_os = "android") { 512 } else { 4096 };
+ 
+ /// The line-arm word a WITHDRAWN arm leaves behind (bit 0 clear, so nothing
+ /// fires): distinct from the zero a published flip stores, so the consumer
+diff --git a/crates/audio/src/scalar/render.rs b/crates/audio/src/scalar/render.rs
+--- a/crates/audio/src/scalar/render.rs
++++ b/crates/audio/src/scalar/render.rs
+@@ -1315,6 +1315,10 @@
+                             None,
+                         )
+                     };
++// +6.02 dB at each native Android instrument, before its effects and mix.
++// Keep the musical event, score gain, transport confirmations and master intact.
++                #[cfg(target_os = "android")]
++                let amplitude_scale = amplitude_scale * 2.0;
+                 let mut source_stop_secs = duration_secs + e.controls.envelope.release_secs;
+                 if let Some(natural_stop_secs) = natural_stop_secs {
+                     source_stop_secs = source_stop_secs.min(natural_stop_secs);
+diff --git a/crates/runtime/src/live.rs b/crates/runtime/src/live.rs
+--- a/crates/runtime/src/live.rs
++++ b/crates/runtime/src/live.rs
+@@ -572,6 +572,12 @@
+     /// the outgoing score keeps sounding until the replacement can render.
+     pub fn cut_takeover_deferred_for_loading(&self) -> bool {
+         self.cut_takeover_deferred_for_loading
++    }
++
++    /// A stopped native device can start after its initial/replacement batch publishes.
++    #[cfg(target_os = "android")]
++    pub fn prefill_ready(&self) -> bool {
++        !self.generation_needs_prefill && self.pending_generation.is_none() && self.rollback_pending.is_none()
+     }
+ 
+     pub fn pending(&self) -> usize {

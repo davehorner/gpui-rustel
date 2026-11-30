@@ -2,13 +2,27 @@
 
 An isolated ARM64 Android application using native GPUI, Nightshade Vulkan and
 Rustel synthesis through CPAL/AAudio. It does not embed a browser or WASM module.
-The desktop and web application manifests and entry points are unchanged.
+Desktop and web retain their existing entry points.
 
-This checkpoint preserves hardware diagnostics and temporary rendering workarounds.
-The goal remains the standard native Nightshade rendering path; the custom unlit
-Fox pass and CPU fallbacks are diagnostic experiments, not the finished prototype.
+The product target is the shared GPUI Rustel application: Stage, Studio and DJ.
+The default APK now opens that shared UI with an in-process native score host;
+core application phone validation is described below. It packages the demo
+catalogue into private app storage and uses Android's clipboard for Studio.
+Studio's Keyboard button opens Android text input and a native navigation keypad
+with Esc, Tab, arrows and Ctrl+Enter. Its layout accounts for system bars, display
+cutouts and the text keyboard. Preferences and sample caches use app-private storage.
 
-The prototype displays the embedded animated Fox, a floor and a Play/Pause control. The
+Native Android instrument sources have a 2× amplitude trim (+6.02 dB) before
+effects and mixing. Score gain relationships and master gain are retained;
+the existing output limiter still handles peaks. This applies to Android's
+built-in synth/sample voices, not external MIDI instruments or desktop/web audio.
+
+The renderer uses Nightshade's standard native GPU animation, skinning, indirect
+draws, full material shaders, batching and culling. The Fox retains its imported
+texture and receives scene lighting and shadows. The earlier custom unlit Fox
+pass and CPU pose/palette fallbacks have been removed.
+
+The optional `--renderer-probe` APK displays the embedded animated Fox, a floor and a Play/Pause control. The
 real Rustel runtime evaluates `note("c4 e4 g4 c5").s("sine").gain(0.18)` and
 renders a four-second stereo buffer, which the native audio callback loops.
 The callback's frame clock drives animation. Playback and animation stop while
@@ -22,6 +36,8 @@ JDK 21, Python, Git, and LLVM's `libclang.dll` for QuickJS bindings. Defaults us
 the SDK under `%LOCALAPPDATA%/Android/Sdk` and JDK under
 `C:/Program Files/Java/jdk-21`; override `ANDROID_HOME`, `ANDROID_NDK_HOME`,
 `JAVA_HOME` and `LIBCLANG_PATH` as needed.
+`ANDROID_BUILD_TOOLS` and `ANDROID_PLATFORM` can pin installed SDK versions;
+the release workflow selects `35.0.0` and `android-35` explicitly.
 
 ```powershell
 rustup target add aarch64-linux-android
@@ -36,8 +52,32 @@ and cargo-ndk are not required. The default output is
 the output directory. The debug keystore is generated locally in that directory
 and is never committed. APKs from different debug keys cannot update each other.
 
-The prototype targets Android 8/API 26 or newer and requires Vulkan. The manifest
-requests no runtime permissions. The Fox and score are embedded and work offline.
+### Stage an APK release
+
+Run **Stage native Android APK release** from the repository's Actions page.
+The manual workflow builds the shared application with Rust 1.100.0, JDK 21 and
+NDK 28.2.13676358, verifies the APK signature, uploads a build artifact and creates
+an unpublished draft prerelease containing the APK and its SHA-256 checksum.
+Each run/attempt receives its own prototype tag at the selected commit.
+
+For in-place updates, set the optional repository Actions secret
+`ANDROID_DEBUG_KEYSTORE_BASE64` to the base64 of the existing `debug.keystore`
+(alias `androiddebugkey`, password `android`). For the default local build path:
+
+```powershell
+$key = (Resolve-Path 'target/android-native/debug.keystore').Path
+[Convert]::ToBase64String([IO.File]::ReadAllBytes($key)) | gh secret set ANDROID_DEBUG_KEYSTORE_BASE64
+```
+
+Use the overridden `CARGO_TARGET_DIR` path if applicable. Without that secret,
+each CI run generates a fresh debug key, so an existing installation signed by a
+different key must be uninstalled before installing that APK. The workflow does
+not publish the draft; review its attached build before publishing it manually.
+
+The application targets Android 10/API 29 or newer (the native MIDI backend uses
+AMidi) and requires Vulkan. The manifest requests no runtime permissions.
+The bundled scores and synths work offline; scores that request remote samples
+still need those samples to be available.
 
 ## Install and inspect
 
@@ -47,13 +87,13 @@ adb shell am start -W -n dev.rustel.android/.RustelActivity
 adb logcat -s RustelAndroid gpui-android AndroidRuntime
 ```
 
-Logs include the Java activity start, native entry, first completed Nightshade
+The renderer-probe logs include the Java activity start, native entry, first completed Nightshade
 GPU frame, audio readiness and first playing audio callback. Native
 `startup_ms` starts at the Rust entry point; compare logcat timestamps with
 `activity_onCreate` to include library loading. Audio callback timing requires
 tapping Play and does not measure physical speaker latency.
 
-## Maintained compatibility changes
+## Native renderer and dependency patches
 
 - GPUI Mobile is pinned to `7548ebc4b24f00494af9976af8852c7163ded9ce`.
   `patches/gpui-mobile-0.3.14.patch` aligns its GPUI dependencies with this app's
@@ -61,30 +101,41 @@ tapping Play and does not measure physical speaker latency.
   rendering feature is not used by this prototype.
 - QuickJS uses the existing Rustel revision with its `bindgen` feature because
   that revision does not include pregenerated ARM64 Android bindings.
-- `patches/nightshade-android.patch` selects compact materials for native Android
-  and the bounded browser texture, shadow, SDF and environment budgets. Desktop
+- `patches/nightshade-android.patch` selects bounded texture, shadow, SDF and
+  environment budgets for Android while retaining the full native material path. Desktop
   texture arrays alone reserved about 2.67 GiB and caused Android to kill the app.
+  Android now reserves 32 layers per 256×256 material array (about 21.3 MiB
+  for the two full-mip RGBA arrays). The browser keeps its 64-layer budget.
   It also disables the standalone viewer entry point for this embedded host and
   returns an unsupported response for desktop-only scene export.
-- On the tested Adreno 619, native compilation crashed in Mesh Culling and Hi-Z
-  SPD. Direct culling storage-field loads and omission of SPD's redundant shared
-  memory initialization passed those compilation points. The GPU animation
-  pipeline still crashed, so Android uses CPU pose evaluation and palette products.
-  A GPU readback verified corrupted compute-produced matrices and correct
-  CPU-produced matrices. Other platforms retain their existing GPU path.
-- The application-owned `fox_draw` pass renders the single unlit Fox using GPU
-  weighted vertex blending and explicit vector-column loads. It reads Nightshade's
-  imported geometry, evaluated joints, camera and material color. This is a
-  compatibility prototype; it does not establish general Android PBR, transparency,
-  shadow or postprocessing correctness. The original skinned material path did
-  not produce visible Fox geometry on this phone.
+- `patches/wgpu-hal-android.patch` fixes native Vulkan shader generation for
+  Android Qualcomm devices. Preparation verifies the SHA-256 of the pinned
+  wgpu-hal 29.0.4 archive before applying the patch. SPIR-V Tools normalizes
+  function calls and chained buffer accesses without replacing Nightshade's
+  shaders or removing material features. Other vendors and platforms keep the
+  upstream backend behavior.
+- The backend also retains checked buffer generation for trusted internal
+  shaders on this path. On the tested Adreno 619, wgpu's unchecked indirect
+  validator changed a valid `[1728, 1, 0, 0, 0]` command into
+  `[0, 1, 0, 0, 0]`, hiding the Fox. The checked version preserves the command
+  and still rejects an out-of-range command. Indirect validation remains enabled.
+- Hi-Z SPD omits redundant generated shared-memory initialization on Android:
+  its shader already writes all 4,096 slots before the first barrier.
+  Mesh culling, GPU animation, palette multiplication and material shaders use
+  their original sources. See [the headless GPU regression probe](gpu-probe/README.md).
 - GPUI owns the activity and native surface; Nightshade renders into a bounded
-  640×360 readback ring on a separate worker. GPUI uploads the latest completed
-  frame. This deliberately starts with the established readback path rather than
+  readback ring on a separate worker. The shared Stage target preserves aspect
+  ratio within 230,400 pixels (the renderer probe uses 640×360), while GPUI controls
+  retain device resolution. GPUI uploads the latest completed frame. This starts
+  with the established readback path rather than
   introducing Android GPU texture sharing at the same time.
+- The Android Rustel patch uses 512 active/pending live voice slots per output
+  instead of the desktop 4,096. Default polyphony remains 128 and configurable
+  polyphony remains bounded at 256; very dense pending/fading workloads have
+  less headroom. It also adapts Studio's clipboard and private workspace path.
 
-The common `scripts/prepare.py` removes the Android engine patch before normal
-desktop/web preparation; `android/prepare.py` reapplies it afterward. Avoid running
+The common preparation removes the Android renderer, viewport and Studio patches
+before normal desktop/web preparation; `android/prepare.py` reapplies them afterward. Avoid running
 different target preparation scripts concurrently against the shared vendor tree.
 
 ## Android MCP
@@ -96,8 +147,13 @@ The debug APK enables the native Nightshade scene MCP server on
 adb forward tcp:19620 tcp:9620
 ```
 
-Connect an HTTP MCP client to `http://127.0.0.1:19620`. The verified server exposes
-51 tools: the scene tools plus `rustel_android_status` and
+Connect an HTTP MCP client to `http://127.0.0.1:19620`. The default application
+registers the shared music, Studio and DJ tools alongside the scene tools.
+Read `get_music_state` for the
+current session/generation before changing playback or executing a score;
+Studio draft edits also require the current draft ID and revision.
+
+The separately verified renderer-probe server exposes 51 tools: the scene tools plus `rustel_android_status` and
 `rustel_android_transport` (`action: play` or `pause`). The status tool reports the
 actual audio clock, foreground state and first retained error. Scene tools keep
 being serviced while backgrounded, with audio silent and the clock stopped,
@@ -105,24 +161,55 @@ as long as Android keeps the app process alive. No foreground service is install
 
 The manifest includes Android's normal INTERNET permission for the local TCP
 server. It does not require a permission prompt. Scene export remains unsupported.
-The prototype transport controls its prepared loop; it does not expose live score
-editing or the desktop DJ/Studio tool set.
+The renderer-probe transport controls its prepared loop; use the default app
+for live score editing and the shared DJ/Studio tool set.
 
 ## Phone validation
 
-Verified on a Moto G 5G (2024), Android 15/API 35, Adreno 619 Vulkan:
+Application checks on the same Moto G 5G (2024), Android 15/API 35, Adreno 619:
 
-- Signed ARM64 APK installed and launched; GPUI UI, visible Fox and native audio
-  callback all ran without a browser.
+- Shared Stage, Studio and DJ UI launched with 72 MCP tools. Real native audio
+  advanced the clock; pause and backgrounding held it fixed; resume continued it.
+- Studio drafts were changed without changing playback, validated in an isolated
+  native session, then executed through the acknowledged runtime bridge.
+- Bundled Arpeggio and Counterpoint scores played on independent A/B sessions
+  sharing one output. The 0.5 crossfader position produced equal-power gains of
+  about 0.707 each, and stop was acknowledged.
+- An isolated 0.1-gain sine voice measured a 0.060000002 peak with the +6 dB
+  source trim, without a master-gain command.
+- The native Keyboard button opened Android text input and the navigation overlay;
+  the editor resized above the keyboard and touch navigation preserved the draft.
+  DJ-to-standalone-Studio evaluation exposed a prefill/start race. The host now
+  holds a paused device clock until the first batch publishes and remains editable
+  after scheduling errors. A clean final handoff validation is still outstanding:
+  a later check lost the MCP endpoint and its process-exit diagnosis was declined.
+- Earlier combined runs were killed under Android memory pressure. The bounded
+  render target, material arrays and pending-voice budget allowed a complete
+  Stage/Studio/lifecycle/DJ run. This is prototype evidence, not a long-duration
+  reliability result. Large sample banks, long DJ sets, external MIDI and advanced
+  material effects still need hardware coverage.
+
+Renderer-probe validation on a Moto G 5G (2024), Android 15/API 35, Adreno 619 Vulkan
+(these checks do not establish Stage/Studio/DJ application completion):
+
+- Signed ARM64 APK installed and launched; GPUI UI, textured/lit Fox, visible
+  shadow and native audio callback all ran without a browser. Native GPU
+  animation, skinning, normal indirect draws, batching and culling were enabled.
 - MCP initialization, discovery of all 51 tools, status and real transport calls
   passed, including status calls while backgrounded.
-- Two paused Fox masks were identical; playing changed 7,130 mask pixels in the
-  captured pair. Audio time stayed identical across background samples and
-  advanced after returning to the app. The test ended paused.
+- GPU readbacks matched the reference matrix product and interpolated animation
+  pose. The original culling and Hi-Z shaders compiled. The internal-validator
+  regression accepted valid commands and rejected the out-of-range command.
+- The textured Fox mask contained 8,577 pixels. Paused captures were identical;
+  playback changed 4,095 mask pixels. The audio clock stayed fixed in the
+  background, builtin scene MCP calls completed there, and audio resumed on return.
+  The test ended paused with no retained error or GPU validation failure.
 
-Observed prototype runs reached initial GPUI layout in roughly 1–2 seconds and
-audio readiness in roughly 2–3 seconds. First scene frames took roughly 11–15
-seconds. These are process-start observations with uncontrolled driver/OS caches,
-not a controlled browser comparison. **This prototype does not yet demonstrate a
-startup speedup.** It still initializes many unused viewer pipelines, and its
-modest compiler optimization favors development iteration over release performance.
+Observed native runs reached initial GPUI layout in roughly 1–2 seconds and
+audio readiness in roughly 1.5–3 seconds. The final lifecycle validation reached
+GPUI layout at 1.16 seconds, audio readiness at 1.54 seconds and the first native
+scene frame at 28.52 seconds from Rust entry. These are process-start observations with
+uncontrolled driver/OS caches, not a controlled browser comparison.
+**This prototype does not yet demonstrate a startup speedup.** It still eagerly
+initializes many unused viewer pipelines. Full advanced material effects beyond
+this Fox scene have not been validated on Android.

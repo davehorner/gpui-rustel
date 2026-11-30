@@ -7,7 +7,7 @@ use gpui_nightshade::{
 use nightshade::{ecs::Entity, prelude::nalgebra_glm as glm};
 use nightshade_animation::contract::AnimationPlayer;
 use nightshade_render::{
-    components::{BoundingVolume, MaterialRef, RenderMesh},
+    components::{BoundingVolume, Light, MaterialRef, RenderMesh},
     data::material::Material,
 };
 use nightshade_scene::contract::{GlobalTransform, LocalTransform, primitives::Visibility};
@@ -61,22 +61,8 @@ fn render(control: Arc<Control>, frames: Frames) -> Result<(), Box<dyn std::erro
     host.world
         .res_mut::<nightshade_render::data::config::RenderSettings>()
         .clear_color = [0.003, 0.006, 0.012, 1.];
-    {
-        let state = host
-            .world
-            .res_mut::<nightshade_render::data::config::RendererState>();
-        state.gpu_batching_enabled = false;
-        state.gpu_culling_enabled = false;
-        state.occlusion_culling_enabled = false;
-    }
     let mut import =
         nightshade_gltf::commands::import_gltf_from_bytes(include_bytes!("../../assets/fox.glb"))?;
-    let fox_mesh = import
-        .meshes
-        .values()
-        .find(|mesh| mesh.skin_data.is_some())
-        .cloned()
-        .ok_or("Fox has no skinned geometry")?;
     let prefab = import.prefabs.first().cloned().ok_or("Fox has no prefab")?;
     let (_, reach) = nightshade_prefab::queries::prefab_reach(&prefab, &import.meshes);
     let scale = 1.5 / reach.max(0.001);
@@ -120,18 +106,7 @@ fn render(control: Arc<Control>, frames: Frames) -> Result<(), Box<dyn std::erro
         .filter(|e| spawn.storage.has::<RenderMesh>(*e))
         .collect();
     log::info!("Fox imported: meshes={} scale={scale}", meshes.len());
-    let material = nightshade_render::commands::material_registry::material_registry_insert(
-        host.world.res_mut(),
-        "android-fox".into(),
-        Material {
-            base_color: [0.12, 0.95, 0.82, 1.],
-            unlit: true,
-            double_sided: true,
-            ..Default::default()
-        },
-    );
     for mesh in &meshes {
-        host.world.storage.set(*mesh, MaterialRef::new(material));
         host.world.storage.set(*mesh, Visibility { visible: true });
     }
     host.world.storage.set(root, Visibility { visible: true });
@@ -153,7 +128,7 @@ fn render(control: Arc<Control>, frames: Frames) -> Result<(), Box<dyn std::erro
         "android-floor".into(),
         Material {
             base_color: [0.08, 0.12, 0.16, 1.],
-            unlit: true,
+            roughness: 0.85,
             ..Default::default()
         },
     );
@@ -175,6 +150,38 @@ fn render(control: Arc<Control>, frames: Frames) -> Result<(), Box<dyn std::erro
     );
     let mut generated = meshes.clone();
     generated.extend([root, floor]);
+    for (direction, color, intensity, cast_shadows) in [
+        (
+            glm::vec3(-0.4, -1., -0.5),
+            glm::vec3(1., 0.95, 0.85),
+            3.,
+            true,
+        ),
+        (
+            glm::vec3(0.7, -0.4, 0.8),
+            glm::vec3(0.65, 0.8, 1.),
+            0.75,
+            false,
+        ),
+    ] {
+        let light = host.world.storage.spawn((
+            Light {
+                color,
+                intensity,
+                cast_shadows,
+                shadow_bias: 0.002,
+                shadow_distance: 10.,
+                ..Default::default()
+            },
+            LocalTransform {
+                rotation: glm::quat_rotation(&glm::vec3(0., 0., -1.), &glm::normalize(&direction)),
+                ..Default::default()
+            },
+            GlobalTransform::default(),
+            Visibility { visible: true },
+        ));
+        generated.push(light);
+    }
     nightshade_viewer_core::register_generated_scene_entities(&mut host.world, &generated);
     // ViewerRuntime's public camera navigation is relative. This fixture owns
     // an absolute framing, just like the shared music stage.
@@ -212,17 +219,6 @@ fn render(control: Arc<Control>, frames: Frames) -> Result<(), Box<dyn std::erro
         );
     }
     let r = host.renderer();
-    let fox_draw = crate::fox_draw::FoxDraw::new(
-        r,
-        &fox_mesh
-            .skin_data
-            .as_ref()
-            .ok_or("Missing Fox vertices")?
-            .skinned_vertices,
-        &fox_mesh.indices,
-        *meshes.first().ok_or("Missing Fox entity")?,
-        material.index,
-    );
     let mut ring = ReadbackRing::new(
         &r.device,
         640,
@@ -250,11 +246,6 @@ fn render(control: Arc<Control>, frames: Frames) -> Result<(), Box<dyn std::erro
             player.time = control.seconds().rem_euclid(clip.duration.max(0.001));
         }
         host.render()?;
-        fox_draw.draw(
-            host.renderer(),
-            host.world
-                .res::<nightshade_render::data::config::RendererState>(),
-        )?;
         let r = host.renderer();
         sequence += 1;
         ring.enqueue(

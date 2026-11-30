@@ -36,7 +36,7 @@ fn label(
     let text: SharedString = text.into();
     let run = TextRun {
         len: text.len(),
-        font: font("JetBrains Mono"),
+        font: font(if cfg!(target_os = "android") { "Droid Sans Mono" } else { "JetBrains Mono" }),
         color: rgb(color).into(),
         background_color: None,
         underline: None,

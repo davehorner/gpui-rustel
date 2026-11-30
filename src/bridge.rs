@@ -7,6 +7,10 @@ use std::{
 use web_time::Instant;
 
 pub use crate::state::*;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+use rustel_ui_adapter::Hosted as OwnedRuntime;
+#[cfg(target_os = "android")]
+use crate::android_runtime::Hosted as OwnedRuntime;
 pub struct Bridge {
     pub shared: Shared,
     commands: mpsc::SyncSender<Command>,
@@ -116,7 +120,7 @@ impl Bridge {
         let worker = std::thread::Builder::new()
             .name("gpui-rustel-runtime".into())
             .spawn(move || {
-                let hosted = match rustel_ui_adapter::Hosted::spawn(config.clone()) {
+                let hosted = match OwnedRuntime::spawn(config.clone()) {
                     Ok(hosted) => hosted,
                     Err(error) => {
                         state.lock().unwrap().status = format!("Rustel could not start: {error}");
@@ -136,7 +140,7 @@ impl Bridge {
                     }
                     for () in restarts.try_iter() {
                         drop(decks.take());
-                        if hosted.is_none() { hosted=rustel_ui_adapter::Hosted::spawn(config.clone()).ok(); }
+                        if hosted.is_none() { hosted=OwnedRuntime::spawn(config.clone()).ok(); }
                         let result = hosted.as_ref().ok_or_else(||"Runtime restart failed".to_owned()).and_then(|h|h.restart());
                         let mut state = state.lock().unwrap();
                         state.sessions.clear();
@@ -150,7 +154,7 @@ impl Bridge {
                         let result = if command.studio_direct && decks.is_some() {
                             drop(decks.take());
                             {let mut state=state.lock().unwrap();state.sessions.clear();state.audio.clear();state.dj_stage=None;}
-                            match rustel_ui_adapter::Hosted::spawn(config.clone()) {
+                            match OwnedRuntime::spawn(config.clone()) {
                                 Ok(runtime)=>{hosted=Some(runtime);direct_apply=Some(command);Ok(())},
                                 Err(error)=>Err(error.to_string()),
                             }
@@ -194,7 +198,15 @@ impl Bridge {
                                 let id = s.session.clone();
                                 state.receive_snapshot(*s);
                                 if state.sessions.contains_key(&id) {
+                                    #[cfg(not(target_os = "android"))]
                                     state.capabilities.insert(id, Default::default());
+                                    #[cfg(target_os = "android")]
+                                    {
+                                        let capabilities = if id.starts_with("android-score-") {
+                                            rustel_ui_adapter::Capabilities { backend: "android-native".into(), pause: true, seek: true, stereo: true, restart: false, ..Default::default() }
+                                        } else { Default::default() };
+                                        state.capabilities.insert(id, capabilities);
+                                    }
                                 }
                                 state.status =
                                     if state.sessions.values().any(|s| {

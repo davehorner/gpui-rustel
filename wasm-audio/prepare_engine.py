@@ -28,6 +28,9 @@ def prepare():
     if top!=CHECKOUT.resolve():raise SystemExit(f"Unexpected engine repository root: {top}")
     head=subprocess.check_output(["git","-C",str(CHECKOUT),"rev-parse","HEAD"],text=True).strip()
     if head!=REVISION:raise SystemExit(f"Unexpected browser engine revision: {head}")
+    android_patch=ROOT/"android/patches/rustel-android.patch"
+    if android_patch.exists() and subprocess.run(["git","apply","--reverse","--check",str(android_patch)],cwd=CHECKOUT,capture_output=True).returncode==0:
+        subprocess.run(["git","apply","--reverse",str(android_patch)],cwd=CHECKOUT,check=True)
     patch=HERE/"patches/browser-portability.patch"
     changes=engine_diff(CHECKOUT)
     if not changes:subprocess.run(["git","-C",str(CHECKOUT),"apply",str(patch)],check=True)
