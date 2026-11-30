@@ -1,0 +1,50 @@
+{
+  "browser": "Chrome/157.0.8103.79",
+  "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 (0x00002704) Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.16.1742)",
+  "mode": "full materials; original storage struct loads versus field-wise loads",
+  "scope": "desktop validation only; Adreno 6xx result unknown",
+  "rows": [
+    {
+      "label": "before",
+      "warmup": true,
+      "readyMs": 9084.899999856949,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "fieldLoadShaders": []
+    },
+    {
+      "label": "after",
+      "warmup": true,
+      "readyMs": 10382.299999952316,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "fieldLoadShaders": [
+        "Using field-wise WebGPU material loads: mesh.wgsl",
+        "Using field-wise WebGPU material loads: mesh_oit.wgsl",
+        "Using field-wise WebGPU material loads: skinned_mesh.wgsl",
+        "Using field-wise WebGPU material loads: skinned_mesh_oit.wgsl"
+      ]
+    },
+    {
+      "label": "after",
+      "warmup": false,
+      "readyMs": 1396.7999999523163,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "fieldLoadShaders": [
+        "Using field-wise WebGPU material loads: mesh.wgsl",
+        "Using field-wise WebGPU material loads: mesh_oit.wgsl",
+        "Using field-wise WebGPU material loads: skinned_mesh.wgsl",
+        "Using field-wise WebGPU material loads: skinned_mesh_oit.wgsl"
+      ]
+    },
+    {
+      "label": "before",
+      "warmup": false,
+      "readyMs": 1281,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "fieldLoadShaders": []
+    }
+  ]
+}

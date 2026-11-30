@@ -1,0 +1,210 @@
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu.rs
+@@ -28,6 +28,8 @@
+ pub mod pass_build;
+ pub mod placeholder;
+ pub mod shader_compose;
++#[cfg(any(target_arch = "wasm32", test))]
++mod material_fields;
+ pub mod stagger;
+ pub mod texture_array_pool;
+ pub mod texture_cache;
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/shader_compose.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/shader_compose.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/shader_compose.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/shader_compose.rs
+@@ -72,6 +72,15 @@
+         source: &str,
+         shader_defs: &[(&str, ShaderDefValue)],
+     ) -> wgpu::ShaderModule {
++        #[cfg(target_arch = "wasm32")]
++        let field_source = if matches!(label, "mesh.wgsl" | "mesh_oit.wgsl" | "skinned_mesh.wgsl" | "skinned_mesh_oit.wgsl")
++            && super::stagger::use_material_field_loads()
++        {
++            super::stagger::checkpoint(&format!("Using field-wise WebGPU material loads: {label}"));
++            Some(super::material_fields::rewrite(source))
++        } else { None };
++        #[cfg(target_arch = "wasm32")]
++        let source = field_source.as_deref().unwrap_or(source);
+         super::stagger::checkpoint(&format!("Composing Nightshade shader: {label}"));
+         let module = self
+             .compose(label, source, shader_defs)
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+@@ -46,10 +46,12 @@
+ 
+ // Persist the last renderer checkpoint outside WASM, even if a browser process dies.
+ #[cfg(target_arch = "wasm32")]
+-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function rendererCheckpoint(stage,message,memory) { window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage,message,wasmMemoryBytes:memory.buffer.byteLength}})); } export function compactMaterials() { const p=new URLSearchParams(location.search); const mode=p.get('materials'); return mode==='compact'||(mode!=='full'&&p.has('safe')); }")]
++#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function rendererCheckpoint(stage,message,memory) { window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage,message,wasmMemoryBytes:memory.buffer.byteLength}})); } export function compactMaterials() { const p=new URLSearchParams(location.search); const mode=p.get('materials'); return mode==='compact'||(mode!=='full'&&p.has('safe')); } export function materialFieldLoads() { return new URLSearchParams(location.search).get('materialLoads')!=='copy'; }")]
+ extern "C" {
+     #[wasm_bindgen::prelude::wasm_bindgen(js_name=compactMaterials)]
+     fn compact_materials() -> bool;
++    #[wasm_bindgen::prelude::wasm_bindgen(js_name=materialFieldLoads)]
++    fn material_field_loads() -> bool;
+     #[wasm_bindgen::prelude::wasm_bindgen(js_name=rendererCheckpoint)]
+     fn renderer_checkpoint(stage: &str, message: &str, memory: wasm_bindgen::JsValue);
+ }
+@@ -74,3 +76,10 @@
+     #[cfg(not(target_arch = "wasm32"))]
+     { false }
+ }
++
++pub fn use_material_field_loads() -> bool {
++    #[cfg(target_arch = "wasm32")]
++    { material_field_loads() }
++    #[cfg(not(target_arch = "wasm32"))]
++    { false }
++}
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_fields.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_fields.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_fields.rs
+@@ -0,0 +1,146 @@
++//! Avoid aggregate storage-to-value material copies in browser mesh shaders.
++//! Adreno drivers have rejected SPIR-V struct copies with differing layouts.
++//! Keep the same field reads and shading equations, including full PBR features.
++
++pub(super) fn rewrite(source: &str) -> String {
++    let mut source = rewrite_calls(source, "texture_uv_grad", |args| {
++        if args.len() == 1 && material_transform(args[0]) {
++            Some(format!(
++                "web_texture_uv_grad_rows({0}.row_u, {0}.row_v)",
++                args[0]
++            ))
++        } else {
++            None
++        }
++    });
++    source = rewrite_calls(&source, "texture_uv", |args| {
++        if args.len() == 4 && material_transform(args[2]) {
++            Some(format!(
++                "web_texture_uv_rows({0}, {1}, {2}.row_u, {2}.row_v, {2}.drift, {3})",
++                args[0], args[1], args[2], args[3]
++            ))
++        } else {
++            None
++        }
++    });
++    source = source.replace(
++        "material_reveal_seam}",
++        "material_reveal_seam, reveal_noise, MATERIAL_REVEAL_DISABLED}",
++    );
++    source = source.replace("material_reveal_distance(material, in.world_pos)",
++        "web_material_reveal_distance(material.reveal_front, material.reveal_normal, material.reveal_noise_scale, material.reveal_noise_amplitude, in.world_pos)");
++    source = source.replace("material_reveal_seam(material, reveal_distance)",
++        "web_material_reveal_seam(material.reveal_seam_width, material.reveal_seam_strength, material.reveal_seam_color, reveal_distance)");
++    for (alias, index) in [
++        ("material", "in.material_id"),
++        ("mat", "object.material_id"),
++    ] {
++        let declaration = format!("let {alias} = materials[{index}];");
++        if source.contains(&declaration) {
++            source = source.replace(
++                &declaration,
++                "/* Read individual material fields directly from storage. */",
++            );
++            source = source.replace(&format!("{alias}."), &format!("materials[{index}]."));
++        }
++    }
++    source.push_str(HELPERS);
++    source
++}
++
++fn material_transform(value: &str) -> bool {
++    (value.starts_with("material.") || value.starts_with("mat.") || value.starts_with("materials["))
++        && value.ends_with("_transform")
++}
++
++/// Split actual calls at balanced parentheses/brackets, including nested args.
++fn rewrite_calls(source: &str, name: &str, rewrite: impl Fn(&[&str]) -> Option<String>) -> String {
++    let marker = format!("{name}(");
++    let mut result = String::with_capacity(source.len());
++    let mut at = 0;
++    while let Some(relative) = source[at..].find(&marker) {
++        let start = at + relative;
++        let open = start + name.len();
++        let mut depth = 0i32;
++        let mut item = open + 1;
++        let mut args = Vec::new();
++        let mut close = None;
++        for (offset, byte) in source.as_bytes()[open..].iter().enumerate() {
++            let pos = open + offset;
++            match byte {
++                b'(' | b'[' => depth += 1,
++                b')' | b']' => {
++                    depth -= 1;
++                    if depth == 0 {
++                        args.push(source[item..pos].trim());
++                        close = Some(pos);
++                        break;
++                    }
++                }
++                b',' if depth == 1 => {
++                    args.push(source[item..pos].trim());
++                    item = pos + 1;
++                }
++                _ => {}
++            }
++        }
++        let Some(close) = close else {
++            break;
++        };
++        result.push_str(&source[at..start]);
++        if let Some(replacement) = rewrite(&args) {
++            result.push_str(&replacement);
++        } else {
++            result.push_str(&source[start..=close]);
++        }
++        at = close + 1;
++    }
++    result.push_str(&source[at..]);
++    result
++}
++
++// Identical equations to texture_uv, texture_uv_grad and the reveal helpers.
++// Parameters are scalar/vector fields, never copied Material/TextureTransform values.
++const HELPERS: &str = r#"
++fn web_texture_uv_rows(primary_uv: vec2<f32>, secondary_uv: vec2<f32>, row_u: vec4<f32>, row_v: vec4<f32>, drift: vec4<f32>, time: f32) -> vec2<f32> {
++    let uv = select(primary_uv, secondary_uv, u32(row_u.w) == 1u);
++    let homogeneous = vec3<f32>(uv, 1.0);
++    return vec2<f32>(dot(row_u.xyz, homogeneous), dot(row_v.xyz, homogeneous)) + drift.xy * time;
++}
++fn web_texture_uv_grad_rows(row_u: vec4<f32>, row_v: vec4<f32>) -> UvGrad {
++    let ddx = select(material_uv0_ddx, material_uv1_ddx, u32(row_u.w) == 1u);
++    let ddy = select(material_uv0_ddy, material_uv1_ddy, u32(row_u.w) == 1u);
++    var out: UvGrad;
++    out.ddx = vec2<f32>(dot(row_u.xy, ddx), dot(row_v.xy, ddx));
++    out.ddy = vec2<f32>(dot(row_u.xy, ddy), dot(row_v.xy, ddy));
++    return out;
++}
++fn web_material_reveal_distance(front: f32, normal: vec3<f32>, noise_scale: vec3<f32>, noise_amplitude: f32, world_position: vec3<f32>) -> f32 {
++    if front >= MATERIAL_REVEAL_DISABLED { return -1.0; }
++    let axis = normalize(normal);
++    let wobble = reveal_noise(world_position * noise_scale) * noise_amplitude;
++    return dot(world_position, axis) - (front + wobble);
++}
++fn web_material_reveal_seam(width: f32, strength: f32, color: vec3<f32>, reveal_distance: f32) -> vec3<f32> {
++    if width <= 0.0 || strength <= 0.0 { return vec3<f32>(0.0); }
++    let falloff = 1.0 - smoothstep(0.0, width, -reveal_distance);
++    return color * (falloff * falloff * strength);
++}
++"#;
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn storage_fields_and_nested_uv_calls_keep_their_inputs() {
++        let source = "let material = materials[in.material_id]; let uv = texture_uv(select(a, b, flag), uv1, material.base_transform, time); let grad = texture_uv_grad(material.normal_transform);";
++        let result = rewrite(source);
++        assert!(!result.contains("let material = materials["));
++        assert!(result.contains("web_texture_uv_rows(select(a, b, flag), uv1, materials[in.material_id].base_transform.row_u"));
++        assert!(
++            result.contains(
++                "web_texture_uv_grad_rows(materials[in.material_id].normal_transform.row_u"
++            )
++        );
++    }
++}

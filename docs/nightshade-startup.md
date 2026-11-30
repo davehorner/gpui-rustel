@@ -107,3 +107,36 @@ Node regression coverage checks shader messages and persisted/copied reports.
 This diagnostics update does not change full/compact selection, shader content,
 GPU limits or deferred pipeline behavior. The Adreno rendering failure remains
 unverified until its original GPU error can be captured on the affected device.
+
+
+## Full-material compatibility candidate for Adreno
+
+The next mobile report captured `GPUInternalError: CreateGraphicsPipelines failed
+with VK_ERROR_UNKNOWN` for opaque, skinned and skinned-OIT material pipelines.
+Depth-only and composite pipeline failures were not reported. No shader parsing
+or binding validation error identified a specific invalid shader expression.
+
+Dawn documents an Adreno 7xx driver bug involving SPIR-V `OpCopyLogical` and
+structs with differing layout decorations:
+https://dawn.googlesource.com/dawn.git/+/5139969a7082f48a844f2b2a304e2cd0df689004
+That is related evidence, not proof of the same cause on the reported Adreno 6xx.
+
+`nightshade-web-material-fields.patch` avoids whole `Material` and nested
+`TextureTransform` storage-to-value copies in the four browser mesh shaders.
+It reads the same scalar/vector fields directly and preserves the original UV,
+UV-gradient and reveal equations. Full PBR code, targets, resource bindings,
+features and limits remain unchanged. Native shader source is unchanged.
+
+The candidate applies by default in WASM. `?materialLoads=copy` selects the prior
+source path for A/B diagnosis. Startup records `Using field-wise WebGPU material
+loads` for each rewritten shader. It does not select compact materials.
+
+Validation: the balanced-call/source transformation unit test passed; the WASM
+build passed; all four mesh shader variants composed in desktop Chrome. The
+real Rustel scene produced identical completed pixels in both variants and both
+runs (hash `2376769b`, 123 RGB colors). See
+[validation data](material-field-loads-validation.json). This scene uses Rustel's
+usual unlit fox materials, so this is not an exhaustive advanced-PBR image suite.
+The affected Adreno is not connected to this workstation, and no mobile success
+is claimed. Its next report must confirm whether the workaround avoids the
+Qualcomm Vulkan pipeline failure.
