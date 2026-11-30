@@ -1,0 +1,59 @@
+[package]
+name = "gpui-rustel-android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "gpui_rustel_android"
+crate-type = ["cdylib"]
+
+[workspace]
+
+[dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false }
+gpui-mobile = { package = "gpui-pre-mobile", path = "vendor/gpui-mobile", default-features = false }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+log = "0.4"
+serde_json = "1"
+bytemuck = "1"
+cpal = "=0.18.2"
+
+image = { version = "0.25", default-features = false }
+pollster = "0.4"
+rustel-runtime = { path = "../.build-sources/rustel-browser-engine/crates/runtime", default-features = false }
+gpui-nightshade = { path = "../vendor/gpui-nightshade/crates/gpui-nightshade" }
+nightshade-viewer-core = { path = "../vendor/gpui-nightshade/crates/nightshade-viewer-core" }
+nightshade = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/nightshade" }
+nightshade-render = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/plugins/describe/nightshade-render" }
+nightshade-scene = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/plugins/describe/nightshade-scene" }
+nightshade-animation = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/plugins/domain/nightshade-animation" }
+nightshade-camera-controller = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/plugins/domain/nightshade-camera-controller" }
+nightshade-prefab = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/plugins/domain/nightshade-prefab" }
+nightshade-gltf = { path = "../vendor/gpui-nightshade/upstream/nightshade/crates/plugins/domain/nightshade-gltf" }
+
+rquickjs = { version = "=0.14.0", git = "https://github.com/tzfm/rquickjs", rev = "ed2337c6f187996ef97f7e4e44458cfbc33266f4", features = ["bindgen"] }
+
+# The embedded viewer must not export a second android_main entry point.
+viewer = { path = "../vendor/gpui-nightshade/upstream/nightshade/apps/viewer", features = ["embedded-android"] }
+
+[patch.crates-io]
+gpui-pre = { path = "../vendor/gpui-nightshade/upstream/gpui-snapshot/gpui" }
+gpui-pre-wgpu = { path = "../vendor/gpui-nightshade/upstream/gpui-snapshot/gpui-wgpu" }
+
+[profile.dev]
+debug = 0
+
+[profile.prototype]
+inherits = "release"
+opt-level = 1
+codegen-units = 16
+lto = false
+strip = "debuginfo"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -1,0 +1,280 @@
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+@@ -72,5 +72,5 @@
+     #[cfg(target_arch = "wasm32")]
+     { compact_materials() }
+     #[cfg(not(target_arch = "wasm32"))]
+-    { false }
++    { cfg!(target_os = "android") }
+ }
+diff --git a/apps/viewer/src/commands/agent.rs b/apps/viewer/src/commands/agent.rs
+--- a/apps/viewer/src/commands/agent.rs
++++ b/apps/viewer/src/commands/agent.rs
+@@ -912,6 +912,7 @@
+     viewer.view.render_panel_dirty = true;
+ }
+ 
++#[cfg(not(target_os = "android"))]
+ fn export_to(
+     stage: &mut crate::resources::Stage<'_>,
+     storage: &nightshade::ecs::Storage,
+@@ -1013,3 +1014,12 @@
+         assert_eq!(take_pending(&queue).len(), MAX_PENDING_CALLS);
+     }
+ }
++
++#[cfg(target_os = "android")]
++fn export_to(
++    _stage: &mut crate::resources::Stage<'_>,
++    _storage: &nightshade::ecs::Storage,
++    _path: &str,
++) -> Result<serde_json::Value, String> {
++    Err("Scene export is unavailable on Android".into())
++}
+diff --git a/apps/viewer/Cargo.toml b/apps/viewer/Cargo.toml
+--- a/apps/viewer/Cargo.toml
++++ b/apps/viewer/Cargo.toml
+@@ -62,6 +62,7 @@
+ wasm-bindgen-futures = "0.4"
+ 
+ [features]
++embedded-android = []
+ default = ["wgpu"]
+ wgpu = ["nightshade-app/wgpu"]
+ vulkan = ["nightshade-app/vulkan"]
+diff --git a/apps/viewer/src/lib.rs b/apps/viewer/src/lib.rs
+--- a/apps/viewer/src/lib.rs
++++ b/apps/viewer/src/lib.rs
+@@ -26,4 +26,5 @@
+         .run()
+ }
+ 
++#[cfg(not(feature = "embedded-android"))]
+ nightshade_platform::android_main!(launch);
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_texture_arrays.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_texture_arrays.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_texture_arrays.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/material_texture_arrays.rs
+@@ -7,8 +7,8 @@
+ // Two full-mip RGBA arrays at 1024x1024x256 reserve about 2.67 GiB.
+ // WebGPU has no bindless path here; use a bounded browser texture budget
+ // (about 42.7 MiB) rather than reserving desktop-scale arrays on phones.
+-const DEFAULT_LAYER_SIZE: u32 = if cfg!(target_arch = "wasm32") { 256 } else { 1024 };
+-const DEFAULT_MAX_LAYERS: u32 = if cfg!(target_arch = "wasm32") { 64 } else { 256 };
++const DEFAULT_LAYER_SIZE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 256 } else { 1024 };
++const DEFAULT_MAX_LAYERS: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 64 } else { 256 };
+ 
+ pub const MATERIAL_SAMPLER_COUNT: usize = 6;
+ 
+diff --git a/crates/plugins/compose/nightshade-wgpu/Cargo.toml b/crates/plugins/compose/nightshade-wgpu/Cargo.toml
+--- a/crates/plugins/compose/nightshade-wgpu/Cargo.toml
++++ b/crates/plugins/compose/nightshade-wgpu/Cargo.toml
+@@ -59,6 +59,9 @@
+ ] }
+ wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm"] }
+ 
++[target.'cfg(target_os = "android")'.dependencies]
++log = "0.4"
++
+ [features]
+ profiling = ["nightshade-ecs/profiling"]
+ parallel = ["nightshade-ecs/parallel"]
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
+@@ -360,12 +360,19 @@
+     entry: &str,
+     layout: &wgpu::PipelineLayout,
+ ) -> wgpu::ComputePipeline {
++    #[cfg(target_os = "android")]
++    log::info!("Creating Nightshade compute pipeline: {label}");
+     device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+         label: Some(label),
+         layout: Some(layout),
+         module,
+         entry_point: Some(entry),
+-        compilation_options: Default::default(),
++        compilation_options: wgpu::PipelineCompilationOptions {
++            // SPD writes every shared-memory element before its first barrier.
++            // Avoid redundant generated initialization on Android drivers.
++            zero_initialize_workgroup_memory: !(cfg!(target_os = "android") && label == "Hi-Z SPD Pipeline"),
++            ..Default::default()
++        },
+         cache: None,
+     })
+ }
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs
+@@ -683,10 +683,22 @@
+             (std::mem::size_of::<Vertex>() * INITIAL_VERTEX_BUFFER_SIZE) as u64;
+         let index_buffer_size = (std::mem::size_of::<u32>() * INITIAL_INDEX_BUFFER_SIZE) as u64;
+ 
++        let culling_source = include_str!("../../../../shaders/mesh_culling.wgsl");
++        // Adreno 619's native Vulkan compiler crashes on this shader's
++        // aggregate storage loads. Keep the same fields, bindings and math.
++        #[cfg(target_os = "android")]
++        let culling_source = culling_source
++            .replace("let object = objects[object_index];", "")
++            .replace("let bounds = mesh_bounds[object.mesh_id];", "")
++            .replace("let transform = transforms[object.transform_index];", "")
++            .replace("transform.model", "transforms[objects[object_index].transform_index].model")
++            .replace("bounds.center", "mesh_bounds[objects[object_index].mesh_id].center")
++            .replace("bounds.radius", "mesh_bounds[objects[object_index].mesh_id].radius")
++            .replace("object.", "objects[object_index].");
+         let culling_shader = composer.compile_wgsl(
+             device,
+             "Mesh Culling Shader",
+-            include_str!("../../../../shaders/mesh_culling.wgsl"),
++            &culling_source,
+         );
+ 
+         let culling_bind_group_layout = build::bind_layout(
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/caps.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/caps.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/caps.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/caps.rs
+@@ -3,18 +3,18 @@
+ 
+ pub const MAX_SPOTLIGHT_SHADOWS: usize = 64;
+ pub const SPOTLIGHT_ATLAS_SLOTS_PER_ROW: u32 = 8;
+-pub const SPOTLIGHT_ATLAS_SIZE: u32 = if cfg!(target_arch = "wasm32") {
++pub const SPOTLIGHT_ATLAS_SIZE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+     512
+ } else {
+     4096
+ };
+ 
+ pub const MAX_POINT_LIGHT_SHADOWS: usize = 40;
+-pub const POINT_SHADOW_FACE_SIZE: u32 = if cfg!(target_arch = "wasm32") { 128 } else { 256 };
++pub const POINT_SHADOW_FACE_SIZE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 128 } else { 256 };
+ pub const POINT_SHADOW_NUM_FACES: usize = 6;
+ 
+ pub const CASCADE_ATLAS_SLOTS_PER_ROW: u32 = 2;
+-pub const CASCADE_ATLAS_SIZE: u32 = if cfg!(target_arch = "wasm32") {
++pub const CASCADE_ATLAS_SIZE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
+     1024
+ } else {
+     8192
+diff --git a/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs b/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs
+--- a/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs
++++ b/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs
+@@ -15,8 +15,8 @@
+ pub(crate) const MAX_LEVELS: u32 = 12;
+ // Browser viewers share memory with GPUI, audio and the tab. The desktop
+ // SDF cache alone reserves a 448-cubed RGBA atlas before any SDF is visible.
+-pub(crate) const MAX_SIDE: u32 = if cfg!(target_arch = "wasm32") { 32 } else { 64 };
+-pub(crate) const ATLAS_BRICKS: u32 = if cfg!(target_arch = "wasm32") { 16 } else { 56 };
++pub(crate) const MAX_SIDE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 32 } else { 64 };
++pub(crate) const ATLAS_BRICKS: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 16 } else { 56 };
+ pub(crate) const ATLAS_TEXELS: u32 = ATLAS_BRICKS * SDF_BRICK_SAMPLES;
+ pub(crate) const MAX_BRICKS: u32 = ATLAS_BRICKS * ATLAS_BRICKS * ATLAS_BRICKS;
+ pub(crate) const MAX_POINTERS: u32 = MAX_LEVELS * MAX_SIDE * MAX_SIDE * MAX_SIDE;
+diff --git a/crates/plugins/draw/nightshade-wgpu-sky/src/systems/envmap_filter.rs b/crates/plugins/draw/nightshade-wgpu-sky/src/systems/envmap_filter.rs
+--- a/crates/plugins/draw/nightshade-wgpu-sky/src/systems/envmap_filter.rs
++++ b/crates/plugins/draw/nightshade-wgpu-sky/src/systems/envmap_filter.rs
+@@ -3,11 +3,11 @@
+ use nightshade_wgpu::wgpu;
+ // Bound first-frame IBL work on mobile GPUs; viewport resolution does not
+ // reduce these offscreen filtering dispatches. Native quality stays unchanged.
+-const IRRADIANCE_SIZE: u32 = if cfg!(target_arch = "wasm32") { 16 } else { 64 };
+-const PREFILTERED_SIZE: u32 = if cfg!(target_arch = "wasm32") { 128 } else { 512 };
++const IRRADIANCE_SIZE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 16 } else { 64 };
++const PREFILTERED_SIZE: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 128 } else { 512 };
+ const PREFILTERED_MIP_LEVELS: u32 = 5;
+-const IRRADIANCE_SAMPLES: u32 = if cfg!(target_arch = "wasm32") { 64 } else { 1024 };
+-const PREFILTERED_SAMPLES: u32 = if cfg!(target_arch = "wasm32") { 64 } else { 512 };
++const IRRADIANCE_SAMPLES: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 64 } else { 1024 };
++const PREFILTERED_SAMPLES: u32 = if cfg!(any(target_arch = "wasm32", target_os = "android")) { 64 } else { 512 };
+ 
+ const DISTRIBUTION_LAMBERTIAN: u32 = 0;
+ const DISTRIBUTION_GGX: u32 = 1;
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/animation.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/animation.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/animation.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/animation.rs
+@@ -97,7 +97,7 @@
+ }
+ 
+ pub(super) struct SkinnedAnimationGpu {
+-    pipeline: wgpu::ComputePipeline,
++    pipeline: Option<wgpu::ComputePipeline>,
+     bind_group_layout: wgpu::BindGroupLayout,
+     bind_group: Option<wgpu::BindGroup>,
+     skeletons_buffer: wgpu::Buffer,
+@@ -160,13 +160,14 @@
+             &[&bind_group_layout],
+         );
+ 
+-        let pipeline = build::compute(
++        // Keep CPU pose evaluation on Android; GPU vertex skinning remains active.
++        let pipeline = if cfg!(target_os = "android") { None } else { Some(build::compute(
+             device,
+             "Animation Compute Pipeline",
+             &shader,
+             "main",
+             &pipeline_layout,
+-        );
++        )) };
+ 
+         Self {
+             pipeline,
+@@ -198,8 +199,8 @@
+         if self.layouts.is_empty() {
+             return;
+         }
+-        if let Some(bind_group) = self.bind_group.as_ref() {
+-            compute_pass.set_pipeline(&self.pipeline);
++        if let (Some(bind_group), Some(pipeline)) = (self.bind_group.as_ref(), self.pipeline.as_ref()) {
++            compute_pass.set_pipeline(pipeline);
+             compute_pass.set_bind_group(0, bind_group, &[]);
+             compute_pass.dispatch_workgroups((self.layouts.len() as u32).div_ceil(64), 1, 1);
+         }
+@@ -214,6 +215,7 @@
+         bone_transforms_buffer: &wgpu::Buffer,
+         bone_transforms_generation: u64,
+     ) {
++        if self.pipeline.is_none() { return; }
+         let snapshot = &configs.scene.render_animation;
+ 
+         if snapshot.signature != self.cached_static_signature
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/plugin.rs b/crates/plugins/compose/nightshade-wgpu/src/plugin.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/plugin.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/plugin.rs
+@@ -32,7 +32,7 @@
+             .create_renderer = true;
+         app.world
+             .res_mut::<nightshade_render::data::config::RendererState>()
+-            .poses_on_gpu = true;
++            .poses_on_gpu = !cfg!(target_os = "android");
+         if let Some(vsync) = self.vsync {
+             app.world
+                 .res_mut::<nightshade_render::data::config::FramePacing>()
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/node/prepare.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/node/prepare.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/node/prepare.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/node/prepare.rs
+@@ -221,6 +221,26 @@
+             } else {
+                 0
+             };
++        // Android's compatibility path evaluates poses and palette products on
++        // the CPU. The vertex shader still performs weighted GPU skinning.
++        if cfg!(target_os = "android") {
++            if bones_changed || buffers_resized || skinned_set_changed {
++                let mut palette = vec![nightshade::prelude::nalgebra_glm::Mat4::identity(); self.skinning.cache.total_joints as usize];
++                for skin in &self.skinning.cache.skin_data {
++                    for joint in 0..skin.joint_count {
++                        if let (Some(bone), Some(inverse), Some(output)) = (
++                            bone_transforms.get((skin.base_bone_index + joint) as usize),
++                            self.skinning.cache.inverse_bind_matrices.get((skin.base_ibm_index + joint) as usize),
++                            palette.get_mut((skin.base_output_index + joint) as usize),
++                        ) { *output = bone * inverse; }
++                    }
++                }
++                if !palette.is_empty() {
++                    queue.write_buffer(&self.skinning.joints, 0, bytemuck::cast_slice(&palette));
++                }
++            }
++            self.skinning.joints_to_dispatch = 0;
++        }
+         self.skinning.palette_generation = configs.scene.render_skinning.bone_transforms_generation;
+ 
+         let statics_dirty = skinned_set_changed

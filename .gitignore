@@ -10,3 +10,5 @@
 /.build-sources/
 
 .rustel-editor-*
+
+/android/vendor/

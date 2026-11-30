@@ -9,6 +9,11 @@ engine=ROOT/'vendor/gpui-nightshade/upstream/nightshade'
 patches=[ROOT/'patches'/name for name in ['viewer-generated-scene.patch','viewer-music-extension.patch']]
 # Remove the retired startup experiments from existing checkouts as well.
 retired=[ROOT/'patches'/name for name in ['nightshade-deferred-browser-pipelines.patch','nightshade-web-material-fields.patch','nightshade-mobile-eager-pipelines.patch']]
+# Android applies its target-specific patch after this common preparation.
+android_patch=ROOT/'android/patches/nightshade-android.patch'
+if android_patch.exists() and (engine/'.git').exists():
+    if subprocess.run(['git','apply','--reverse','--check',str(android_patch)],cwd=engine,capture_output=True).returncode==0:
+        subprocess.run(['git','apply','--reverse',str(android_patch)],cwd=engine,check=True)
 # Remove only our verified patches before the renderer checks its own maintained
 # integration diff; then apply them again in dependency order.
 if (engine/'.git').exists():

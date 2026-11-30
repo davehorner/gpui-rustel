@@ -208,3 +208,13 @@ The deferred-pipeline and material-field experiments are retired. Their query
 switches no longer affect rendering. Improved first-error GPU diagnostics remain.
 Native dev builds retain shader-compiler optimization. See
 [the rollback and historical measurements](docs/nightshade-startup.md).
+
+
+## Native Android prototype
+
+An isolated ARM64 APK target now runs native GPUI, Rustel audio and an animated
+Nightshade Fox on Android, with a loopback scene MCP server accessible over USB.
+Build it with `python android/build.py`. See [Android build, MCP and hardware
+validation](android/README.md) for the tested Adreno compatibility path and current
+prototype limitations. This is not yet a startup-performance improvement or the
+complete desktop editor/DJ interface.
