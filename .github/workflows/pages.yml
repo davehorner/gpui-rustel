@@ -25,6 +25,8 @@ jobs:
           rustup toolchain install nightly-2026-10-31 --profile minimal --target wasm32-unknown-unknown
       - name: Initialize pinned source dependencies
         run: python scripts/prepare.py
+      - name: Check portable engine preparation
+        run: python wasm-audio/test_prepare_engine.py
       - name: Initialize pinned browser audio dependencies
         run: python wasm-audio/prepare_engine.py
       - uses: taiki-e/install-action@v2

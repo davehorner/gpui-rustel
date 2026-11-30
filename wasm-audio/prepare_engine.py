@@ -5,6 +5,16 @@ HERE=Path(__file__).resolve().parent
 ROOT=HERE.parent
 REVISION="79fd1fb3fd64c0a637f475ad24de675fd5b2ac59"
 CHECKOUT=ROOT/".build-sources/rustel-browser-engine"
+def engine_diff(checkout):
+    # Compare canonical Git patches rather than platform-dependent diff output.
+    # Windows checkouts may contain CRLF even when the pinned blobs use LF.
+    return subprocess.check_output([
+        "git","-c","core.autocrlf=true","-c","core.safecrlf=false","-C",str(checkout),"diff",
+        "--no-ext-diff","--no-textconv","--full-index","--no-color",
+        "--src-prefix=a/","--dst-prefix=b/","--unified=3",
+        "--diff-algorithm=myers","--no-renames","--","crates",
+    ])
+
 def prepare():
     if not (CHECKOUT/".git").exists():
         if CHECKOUT.exists() and any(CHECKOUT.iterdir()):
@@ -19,7 +29,7 @@ def prepare():
     head=subprocess.check_output(["git","-C",str(CHECKOUT),"rev-parse","HEAD"],text=True).strip()
     if head!=REVISION:raise SystemExit(f"Unexpected browser engine revision: {head}")
     patch=HERE/"patches/browser-portability.patch"
-    changes=subprocess.check_output(["git","-C",str(CHECKOUT),"diff","--","crates"])
+    changes=engine_diff(CHECKOUT)
     if not changes:subprocess.run(["git","-C",str(CHECKOUT),"apply",str(patch)],check=True)
     elif changes.replace(b"\r\n",b"\n")!=patch.read_bytes().replace(b"\r\n",b"\n"):
         raise SystemExit(f"Unrecognized local edits in {CHECKOUT}; inspect them before building")
