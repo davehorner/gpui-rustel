@@ -60,3 +60,35 @@ dj.hasSet=true;dj.active=true;dj.monitor=new AnalyserNode();
 const monitored=dj.viewState();assert.equal(monitored.scope.length,512);assert.equal(monitored.peak,.125);assert.equal(monitored.audio_live,true);
 dj.active=false;const silent=dj.viewState();assert.equal(silent.peak,0);assert(silent.scope.every(v=>v===0));assert.equal(silent.audio_live,false);
 console.log('PASS: shared GPUI DJ monitor receives mixed audio samples and clears when stopped');
+
+// A host publishes snapshots while load is still preparing its queue entry.
+await dj.direct();dj.queue=[0,1,2].map(track=>({track,bars:16}));await dj.start();
+const loading=dj.decks[0],other=dj.decks[1];
+let releaseLoad;const originalLoad=loading.host.load.bind(loading.host);
+loading.host.load=async(...args)=>{await originalLoad(...args);await new Promise(resolve=>{releaseLoad=resolve;});};
+base.context.currentTime=dj.anchor+16/dj.cps;dj.tick();
+await new Promise(resolve=>setImmediate(resolve));
+assert.equal(loading.entry,-1);assert.equal(dj.primary,other);
+assert.doesNotThrow(()=>loading.host.viewer.local_message('music/snapshot',JSON.stringify(loading.snapshot)));
+assert.equal(snapshots.at(-1).demo,'Song 1');
+// Even when no other deck has a snapshot, an unfinished entry cannot publish.
+const otherSnapshot=other.snapshot;other.snapshot=null;dj.primaryIndex=0;
+assert.doesNotThrow(()=>dj.publish(false));other.snapshot=otherSnapshot;
+releaseLoad();await new Promise(resolve=>setImmediate(resolve));
+assert.equal(loading.entry,2);
+base.context.currentTime=dj.anchor+29/dj.cps;dj.tick();assert.equal(snapshots.at(-1).demo,'Song 2');
+const retired=loading.host;await dj.playSong(2,true);const count=snapshots.length;
+retired.viewer.local_message('music/snapshot',JSON.stringify({...loading.snapshot,demo:'Retired song'}));
+assert.equal(snapshots.length,count);assert.equal(dj.queue.length,1);
+await dj.direct();
+console.log('PASS: preparing decks cannot publish invalid queue entries; recycled decks resume and retired callbacks are ignored');
+
+dj.queue=[0,1,2].map(track=>({track,bars:16}));await dj.start();
+const cancelled=dj.decks[0];const loadBeforeStop=cancelled.host.load.bind(cancelled.host);let finishCancelled;
+cancelled.host.load=async(...args)=>{await loadBeforeStop(...args);await new Promise(resolve=>{finishCancelled=resolve;});};
+base.context.currentTime=dj.anchor+16/dj.cps;dj.tick();await new Promise(resolve=>setImmediate(resolve));
+await dj.stop();const callsAtStop=cancelled.host.calls.length;
+finishCancelled();await new Promise(resolve=>setImmediate(resolve));
+assert.equal(cancelled.entry,-1);assert.equal(cancelled.host.calls.length,callsAtStop);assert.equal(cancelled.host.playing,false);
+await dj.direct();
+console.log('PASS: a delayed preparation cannot restart a deck after Stop');

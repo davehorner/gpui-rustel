@@ -75,7 +75,9 @@ export class WebDj {
 
   now(){return this.active?Math.max(0,(this.base.context.currentTime-this.anchor)*this.cps):this.frozen||0;}
 
-  get primary(){return this.decks[this.primaryIndex||0];}
+  validEntry(deck){return deck?.entry>=0&&!!this.queue[deck.entry]&&Number.isFinite(this.plan?.starts[deck.entry]);}
+
+  get primary(){const deck=this.decks[this.primaryIndex||0];return this.validEntry(deck)?deck:this.decks.find(d=>this.validEntry(d)&&d.snapshot);}
 
   async start(){
 
@@ -96,6 +98,8 @@ export class WebDj {
         const deck={entry:-1,snapshot:null};
 
         deck.host=new this.Host({local_message:(topic,json)=>{
+
+          if(!this.decks.includes(deck))return;
 
           if(topic==='music/snapshot'){deck.snapshot=typeof json==='string'?JSON.parse(json):json;this.tick();}
 
@@ -131,13 +135,17 @@ export class WebDj {
 
   async prepare(d,index){
 
-    const deck=this.decks[d],entry=this.queue[index],track=this.tracks[entry.track];
+    const deck=this.decks[d],entry=this.queue[index],track=this.tracks[entry.track],epoch=this.epoch;
 
     deck.entry=-1;deck.snapshot=null;await deck.host.playback(false);
 
     const score=structuredClone(track.score);score.overrides={...score.overrides,cps:this.cps,start_cycle:0};
 
-    await deck.host.load(score,track.name);await deck.host.enable();deck.entry=index;
+    await deck.host.load(score,track.name);await deck.host.enable();
+
+    if(epoch!==this.epoch||this.decks[d]!==deck)return false;
+
+    deck.entry=index;return true;
 
   }
 
@@ -183,7 +191,7 @@ export class WebDj {
 
       const cycle=this.now();if(cycle>=this.plan.total){this.frozen=this.plan.total;this.stop().catch(e=>this.fail(e));return;}
 
-      const active=this.decks.filter(d=>d.entry>=0&&cycle>=this.plan.starts[d.entry]&&cycle<this.plan.starts[d.entry]+this.queue[d.entry].bars);
+      const active=this.decks.filter(d=>this.validEntry(d)&&cycle>=this.plan.starts[d.entry]&&cycle<this.plan.starts[d.entry]+this.queue[d.entry].bars);
 
       if(active.length===2){const next=Math.max(...active.map(d=>d.entry));const progress=Math.min(1,Math.max(0,(cycle-this.plan.starts[next])/this.fade));this.x=this.auto?(next%2?progress:1-progress):this.x;}
 
@@ -191,7 +199,7 @@ export class WebDj {
 
       for(const deck of this.decks){
 
-        const i=deck.entry;if(i<0)continue;
+        const i=deck.entry;if(!this.validEntry(deck))continue;
 
         const sounding=active.includes(deck);let gain=0;
 
@@ -201,7 +209,7 @@ export class WebDj {
 
         if(cycle>=this.plan.starts[i]+this.queue[i].bars&&!deck.loading){
 
-          const next=i+2;if(next<this.queue.length){deck.loading=true;this.prepare(i%2,next).then(async()=>{if(this.active)await deck.host.playback(true,this.anchor+this.plan.starts[next]/this.cps);}).catch(e=>this.fail(e)).finally(()=>{deck.loading=false;});}
+          const next=i+2;if(next<this.queue.length){deck.loading=true;this.prepare(i%2,next).then(async prepared=>{if(prepared&&this.active)await deck.host.playback(true,this.anchor+this.plan.starts[next]/this.cps);}).catch(e=>this.fail(e)).finally(()=>{deck.loading=false;});}
 
           else deck.host.playback(false).catch(e=>this.fail(e));
 
@@ -219,7 +227,7 @@ export class WebDj {
 
   publish(paused){
 
-    const deck=this.primary;if(!this.hasSet||!deck?.snapshot)return;
+    const deck=this.primary;if(!this.hasSet||!this.validEntry(deck)||!deck.snapshot)return;
 
     const snapshot=structuredClone(deck.snapshot),cycle=this.now(),i=deck.entry;
 
@@ -229,7 +237,7 @@ export class WebDj {
 
     this.viewer.local_message('music/status',`DJ set · ${paused?'Stopped':'Playing'} · ${snapshot.demo}`);this.emit('music/status',`DJ set · ${paused?'Stopped':'Playing'} · ${snapshot.demo}`);
 
-    const layers=this.decks.filter(d=>d.entry>=0&&d.snapshot).map(d=>({index:d.entry,title:this.tracks[this.queue[d.entry].track].name,start:this.plan.starts[d.entry],end:this.plan.starts[d.entry]+this.queue[d.entry].bars,gain:d.gain||0,snapshot:d.snapshot}));
+    const layers=this.decks.filter(d=>this.validEntry(d)&&d.snapshot).map(d=>({index:d.entry,title:this.tracks[this.queue[d.entry].track].name,start:this.plan.starts[d.entry],end:this.plan.starts[d.entry]+this.queue[d.entry].bars,gain:d.gain||0,snapshot:d.snapshot}));
 
     const packet=JSON.stringify({cycle,cps:this.cps,paused,primary:snapshot.session,layers});this.viewer.dj_stage?.(packet);this.emit("music/dj-stage",packet);
 
@@ -243,7 +251,7 @@ export class WebDj {
 
     if(track<0){if(this.tracks.length>=32)throw Error('A DJ set supports 32 scenes');track=this.tracks.length;this.tracks.push({name:name.replace(/\.strudel$/,''),score:{format:'javascript',studio:true,source,url:location.href,overrides:{}}});}
 
-    const existing=this.decks.find(d=>d.entry>=0&&this.queue[d.entry].track===track&&this.now()>=this.plan.starts[d.entry]&&this.now()<this.plan.starts[d.entry]+this.queue[d.entry].bars);
+    const existing=this.decks.find(d=>this.validEntry(d)&&this.queue[d.entry].track===track&&this.now()>=this.plan.starts[d.entry]&&this.now()<this.plan.starts[d.entry]+this.queue[d.entry].bars);
 
     if(existing){const cycle=this.now()-this.plan.starts[existing.entry];const score={...this.tracks[track].score,source,overrides:{cps:this.cps,start_cycle:cycle}};await existing.host.load(score,name);await existing.host.playback(true);this.tracks[track].score.source=source;return existing.host.generation;}
 
@@ -271,7 +279,7 @@ export class WebDj {
 
     const old=this.queue;this.queue=queue.map(e=>({...e}));this.plan=next;
 
-    if(this.active)for(const [d,deck] of this.decks.entries()){const i=deck.entry;if(i>=0&&cycle<next.starts[i]&&old[i]?.track!==queue[i]?.track&&!deck.loading){deck.loading=true;this.prepare(d,i).then(()=>deck.host.playback(true,this.anchor+next.starts[i]/this.cps)).catch(e=>this.fail(e)).finally(()=>{deck.loading=false;});}}
+    if(this.active)for(const [d,deck] of this.decks.entries()){const i=deck.entry;if(i>=0&&cycle<next.starts[i]&&old[i]?.track!==queue[i]?.track&&!deck.loading){deck.loading=true;this.prepare(d,i).then(prepared=>{if(prepared&&this.active)return deck.host.playback(true,this.anchor+next.starts[i]/this.cps);}).catch(e=>this.fail(e)).finally(()=>{deck.loading=false;});}}
 
     this.render();
 
