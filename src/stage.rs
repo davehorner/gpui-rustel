@@ -88,19 +88,6 @@ impl Stage {
         h: u32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let connection = ViewerConnection::default();
-        // ViewerRuntime renders during construction. Configure its first frame,
-        // rather than baking the viewer sky/effects and disabling them afterward.
-        for action in [
-            nightshade_viewer_core::ViewerAction::SetGrid(false),
-            nightshade_viewer_core::ViewerAction::SetShowSky(false),
-            nightshade_viewer_core::ViewerAction::SetAtmosphere(0),
-            nightshade_viewer_core::ViewerAction::SetBloom(false),
-            nightshade_viewer_core::ViewerAction::SetSsao(false),
-        ] {
-            connection
-                .submit(action)
-                .expect("initial stage action queue has capacity");
-        }
         #[cfg(not(target_arch = "wasm32"))]
         let agent_port = settings.lock().unwrap().agent_port;
         #[cfg(target_arch = "wasm32")]
@@ -122,6 +109,15 @@ impl Stage {
             },
         )
         .await?;
+        for action in [
+            nightshade_viewer_core::ViewerAction::SetGrid(false),
+            nightshade_viewer_core::ViewerAction::SetShowSky(false),
+            nightshade_viewer_core::ViewerAction::SetAtmosphere(0),
+            nightshade_viewer_core::ViewerAction::SetBloom(false),
+            nightshade_viewer_core::ViewerAction::SetSsao(false),
+        ] {
+            let _ = connection.submit(action);
+        }
         host.world
             .res_mut::<nightshade_render::data::config::RenderSettings>()
             .clear_color = [0.003, 0.006, 0.012, 1.];
@@ -978,8 +974,13 @@ mod gpu_tests {
             640,
         ))
         .unwrap();
-        // These must be applied by the constructor's first render, before the
-        // stage submits any subsequent frames.
+        shared.lock().unwrap().receive_snapshot(snapshot.clone());
+        for _ in 0..10 {
+            stage.render().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+        // The original constructor queues music settings afterward; they must
+        // be active by the stage frames used for display.
         let render = stage
             .host
             .world
@@ -991,11 +992,6 @@ mod gpu_tests {
             render.atmosphere,
             nightshade_render::data::config::Atmosphere::None
         ));
-        shared.lock().unwrap().receive_snapshot(snapshot.clone());
-        for _ in 0..10 {
-            stage.render().unwrap();
-            std::thread::sleep(std::time::Duration::from_millis(15));
-        }
         // Nightshade evaluates skinned joints on the GPU and freezes CPU joint
         // transforms. Verify the extracted GPU pose clock, not those bind poses.
         let pose = |stage: &Stage| {

@@ -198,14 +198,13 @@ plays it, without importing the entire catalogue into the workspace.
 
 ## Nightshade startup performance
 
-The desktop WASM renderer creates mesh, sky and SDF graphics pipelines on first use,
-while defaulting to full materials on desktop and mobile. Use `?materials=compact`
-(or `?safe=1`) to opt into compact shading. The music-stage benchmark improved from
-6.27 s to 1.56 s median to its first completed frame on the tested RTX 4080/Chrome
-setup. This excludes audio loading and the GPUI shell. Rustel's own dev/web
-profiles also optimize the shader compiler, and its stage settings are applied
-before the constructor's first render. See [measurements and reproduction](docs/nightshade-startup.md).
+The browser renderer restores the known-good `011e9d7` startup path: eager
+pipeline creation, original shader sources and original WASM compiler profile.
+Mobile automatically uses compact materials; desktop uses full materials.
+`?materials=full` explicitly selects full materials on either platform, while
+`?materials=compact` or `?safe=1` selects compact materials.
 
-Mobile restores eager pipeline creation while retaining full materials by default.
-Use `?pipelines=eager` or `?pipelines=deferred` to compare creation paths independently
-of `?materials=compact`. Experimental shader field loads require `?materialLoads=fields`.
+The deferred-pipeline and material-field experiments are retired. Their query
+switches no longer affect rendering. Improved first-error GPU diagnostics remain.
+Native dev builds retain shader-compiler optimization. See
+[the rollback and historical measurements](docs/nightshade-startup.md).

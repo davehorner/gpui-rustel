@@ -78,16 +78,10 @@ strip = "debuginfo"
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-# Dependency workspace profiles are ignored here: optimize the shader compiler
-# in Rustel's own dev/web builds while retaining full material rendering.
+# Optimize native development shader compilation. Browser builds use the
+# known-good web profile from 011e9d7 without package-specific overrides.
 [profile.dev.package.naga]
 opt-level = 3
 
 [profile.dev.package.naga_oil]
-opt-level = 3
-
-[profile.web.package.naga]
-opt-level = 3
-
-[profile.web.package.naga_oil]
 opt-level = 3
