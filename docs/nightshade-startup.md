@@ -21,8 +21,8 @@ include construction time, first completed frame time and created pipeline names
   settings afterward performed unwanted work before the music scene existed.
 - Optimize `naga` and `naga_oil` in Rustel's own dev and web profiles. Dependency
   workspace profiles do not apply to this application workspace.
-- In WASM, create mesh, skinned-mesh, sky, fog-sky and SDF graphics pipelines on
-  first use. The recipe owns the same device, shader, layout, vertex attributes,
+- On desktop WASM, create mesh, skinned-mesh, sky, fog-sky and SDF graphics pipelines
+  on first use. Mobile now defaults to eager creation; see the rollback policy below. The recipe owns the same device, shader, layout, vertex attributes,
   formats, depth state, entry points, raster state and sample count as before.
   It creates and retains one pipeline, shared by clones. This stage uses six
   of the 25 deferred graphics pipelines. Unused variants no longer delay it.
@@ -127,8 +127,8 @@ It reads the same scalar/vector fields directly and preserves the original UV,
 UV-gradient and reveal equations. Full PBR code, targets, resource bindings,
 features and limits remain unchanged. Native shader source is unchanged.
 
-The candidate applies by default in WASM. `?materialLoads=copy` selects the prior
-source path for A/B diagnosis. Startup records `Using field-wise WebGPU material
+The shader candidate is now opt-in through `?materialLoads=fields`. The original
+copy path is the default; `?materialLoads=copy` selects it explicitly for A/B diagnosis. Startup records `Using field-wise WebGPU material
 loads` for each rewritten shader. It does not select compact materials.
 
 Validation: the balanced-call/source transformation unit test passed; the WASM
@@ -140,3 +140,42 @@ usual unlit fox materials, so this is not an exhaustive advanced-PBR image suite
 The affected Adreno is not connected to this workstation, and no mobile success
 is claimed. Its next report must confirm whether the workaround avoids the
 Qualcomm Vulkan pipeline failure.
+
+
+## Mobile rollback and controlled pipeline comparison
+
+The user confirmed that the phone worked before the deferred-pipeline change,
+using a plain URL. That earlier mobile default selected compact materials. The
+startup commit also changed the mobile material default to full, so the report
+does not isolate pipeline deferral from material selection. Do not attribute the
+regression to a pre-existing driver defect without controlling those variables.
+
+`nightshade-mobile-eager-pipelines.patch` restores the original eager pipeline
+creation lifecycle on mobile and keeps desktop deferral. Full material rendering
+remains the default, as requested. The speculative material field-load rewrite
+is disabled by default. The independent selectors are:
+
+| Option | Behavior |
+| --- | --- |
+| Plain mobile URL | Eager pipelines, full materials, original shader loads |
+| `?pipelines=eager` | Force eager creation on any browser |
+| `?pipelines=deferred` | Force deferred creation on any browser |
+| `?materials=compact` | Explicitly use the earlier mobile material profile |
+| `?materialLoads=fields` | Opt into the separate field-load shader experiment |
+
+The eager branch calls the original `Pipe::make()` immediately with its borrowed
+shader, layout and vertex descriptor, then stores the completed handle in the
+same wrapper. It does not invoke the deferred recipe at first draw.
+
+Validation used one WASM package with `materials=full&materialLoads=copy` in both
+cases and only changed `pipelines=eager` versus `pipelines=deferred`. Eager created
+all 25 selected pipelines during construction; deferred created six on first use.
+All four completed desktop frames had the same `2376769b` pixel hash. See
+[policy validation](pipeline-policy-validation.json). This validates the two code
+paths on desktop; it does not establish Adreno success or causality. The mobile
+policy/source-selector regression tests pass and the WASM build passes.
+
+To isolate the phone regression, first retry the plain URL (eager/full). If it
+still fails, `?materials=compact` tests the earlier mobile material profile with
+eager creation. If eager/full succeeds, `?pipelines=deferred` changes only pipeline
+creation and can establish whether deferral itself triggers the failure.

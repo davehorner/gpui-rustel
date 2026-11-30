@@ -1,0 +1,40 @@
+{
+  "mode": "same WASM package; full materials, original copy shader loads; eager versus deferred query override",
+  "browser": "Chrome/157.0.8103.79",
+  "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 (0x00002704) Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.16.1742)",
+  "scope": "desktop functional validation; not Adreno verification; only one measured pair",
+  "rows": [
+    {
+      "label": "before",
+      "warmup": true,
+      "pixelHash": "2376769b",
+      "eagerPipelines": 25,
+      "deferredPipelines": 0,
+      "readyMs": 12369.100000143051
+    },
+    {
+      "label": "after",
+      "warmup": true,
+      "pixelHash": "2376769b",
+      "eagerPipelines": 0,
+      "deferredPipelines": 6,
+      "readyMs": 2120.7999999523163
+    },
+    {
+      "label": "after",
+      "warmup": false,
+      "pixelHash": "2376769b",
+      "eagerPipelines": 0,
+      "deferredPipelines": 6,
+      "readyMs": 1715.0999999046326
+    },
+    {
+      "label": "before",
+      "warmup": false,
+      "pixelHash": "2376769b",
+      "eagerPipelines": 25,
+      "deferredPipelines": 0,
+      "readyMs": 4280.400000095367
+    }
+  ]
+}

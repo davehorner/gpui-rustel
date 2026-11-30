@@ -10,6 +10,7 @@ if (!before) throw Error('Usage: node scripts/benchmark-web-startup.mjs BEFORE_D
 const roots = {before: resolve(before), after: resolve(after)};
 const queries={before:['full-before','full-both'].includes(mode)?'?materials=full':process.env.BEFORE_QUERY||'',after:mode==='full-both'?'?materials=full':mode==='compact-after'?'?materials=compact':process.env.AFTER_QUERY||''};
 if(mode==='gpu-error-regression')queries.before=queries.after='gpu-error-test.html';
+if(mode==='pipeline-eager-before'){queries.before='?materials=full&pipelines=eager&materialLoads=copy';queries.after='?materials=full&pipelines=deferred&materialLoads=copy';}
 const out = resolve(output); await mkdir(out, {recursive:true});
 const server = createServer(async (request, response) => {
   try {

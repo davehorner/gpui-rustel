@@ -1,0 +1,57 @@
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
+@@ -484,6 +484,10 @@
+ 
+     #[cfg(target_arch = "wasm32")]
+     pub fn make_scene(self) -> SceneRenderPipeline {
++        if !super::stagger::defer_scene_pipelines() {
++            super::stagger::checkpoint(&format!("Creating scene pipeline eagerly: {}", self.label));
++            return SceneRenderPipeline::ready(self.make());
++        }
+         let device = self.device.clone();
+         let shader = self.shader.clone();
+         let layout = self.layout.cloned();
+@@ -589,6 +593,12 @@
+ 
+ #[cfg(target_arch = "wasm32")]
+ impl SceneRenderPipeline {
++    fn ready(pipeline: wgpu::RenderPipeline) -> Self {
++        Self(std::rc::Rc::new(DeferredScenePipeline {
++            pipeline: std::cell::OnceCell::from(pipeline),
++            create: std::cell::RefCell::new(None),
++        }))
++    }
+     fn new(create: impl FnOnce() -> wgpu::RenderPipeline + 'static) -> Self {
+         Self(std::rc::Rc::new(DeferredScenePipeline {
+             pipeline: std::cell::OnceCell::new(),
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+@@ -46,12 +46,14 @@
+ 
+ // Persist the last renderer checkpoint outside WASM, even if a browser process dies.
+ #[cfg(target_arch = "wasm32")]
+-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function rendererCheckpoint(stage,message,memory) { window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage,message,wasmMemoryBytes:memory.buffer.byteLength}})); } export function compactMaterials() { const p=new URLSearchParams(location.search); const mode=p.get('materials'); return mode==='compact'||(mode!=='full'&&p.has('safe')); } export function materialFieldLoads() { return new URLSearchParams(location.search).get('materialLoads')!=='copy'; }")]
++#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function rendererCheckpoint(stage,message,memory) { window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage,message,wasmMemoryBytes:memory.buffer.byteLength}})); } export function compactMaterials() { const p=new URLSearchParams(location.search); const mode=p.get('materials'); return mode==='compact'||(mode!=='full'&&p.has('safe')); } export function materialFieldLoads() { return new URLSearchParams(location.search).get('materialLoads')==='fields'; } export function deferredScenePipelines() { const mode=new URLSearchParams(location.search).get('pipelines'); if(mode==='eager')return false; if(mode==='deferred')return true; return !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent); }")]
+ extern "C" {
+     #[wasm_bindgen::prelude::wasm_bindgen(js_name=compactMaterials)]
+     fn compact_materials() -> bool;
+     #[wasm_bindgen::prelude::wasm_bindgen(js_name=materialFieldLoads)]
+     fn material_field_loads() -> bool;
++    #[wasm_bindgen::prelude::wasm_bindgen(js_name=deferredScenePipelines)]
++    fn deferred_scene_pipelines() -> bool;
+     #[wasm_bindgen::prelude::wasm_bindgen(js_name=rendererCheckpoint)]
+     fn renderer_checkpoint(stage: &str, message: &str, memory: wasm_bindgen::JsValue);
+ }
+@@ -83,3 +85,10 @@
+     #[cfg(not(target_arch = "wasm32"))]
+     { false }
+ }
++
++pub fn defer_scene_pipelines() -> bool {
++    #[cfg(target_arch = "wasm32")]
++    { deferred_scene_pipelines() }
++    #[cfg(not(target_arch = "wasm32"))]
++    { false }
++}
