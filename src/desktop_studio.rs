@@ -114,7 +114,7 @@ impl DesktopStudio {
         })
     }
     pub fn new_scenes(tracks:&[crate::dj_score::Track],cx:&mut App)->Result<Self,String>{
-        if tracks.is_empty() || tracks.len()>32{return Err("A Studio set supports 1–32 scenes".into());}
+        if tracks.is_empty() || tracks.len()>crate::dj_score::MAX_SCENES{return Err(format!("A Studio set supports 1–{} scenes",crate::dj_score::MAX_SCENES));}
         let state=serde_json::json!({"current":0,"documents":tracks.iter().map(|t|serde_json::json!({"name":format!("{}.strudel",t.title),"source":t.source})).collect::<Vec<_>>()}).to_string();
         if state.len()>2*1024*1024{return Err("Scene set exceeds 2 MiB".into());}
         let mut studio=Self::new(&tracks[0].source,cx)?;studio.ui=StudioUi::new(&tracks[0].source,Some(&state))?;studio.scene_mode=true;Ok(studio)

@@ -1,0 +1,24 @@
+// SALSA 04 MAMBO DE NEBLINA (194 BPM)
+// Original 24-bar miniature: mambo jazz, F minor.
+// @dj bpm=194 bars=24
+// @tempo bpm=194 top=4 bottom=4
+// Signature effect: moving stereo autopan. Duration 29.69 seconds.
+setcpm(194/4)
+const harmony = chord("<Fm9 Bb13 Ebmaj9 C7>").dict("ireal")
+const bass = note("<[~ f2 ~ c3 ~ ~ eb3 f3] [~ bb1 ~ f2 ~ ~ ab2 bb2] [~ eb2 ~ bb2 ~ ~ d3 eb3] [~ c2 ~ g2 ~ ~ bb2 e3]>").s("gm_acoustic_bass").gain(.16).attack(.003).release(.065).lpf(1200)
+const keys = note("<[f4 c5 ab5 ~ eb5 c5 ~ ab4] [bb3 f4 d5 ~ ab4 f4 ~ d4] [eb4 bb4 g5 ~ d5 bb4 ~ g4] [c4 g4 e5 ~ bb4 g4 ~ e4]>").s("gm_electric_piano_1").gain(.105).decay(.12).sustain(.05).release(.045).pan(-.18)
+const lead = note("<[c5 eb5 f5 ~ ab5 g5 f5 eb5] [d5 f5 ab5 ~ c6 bb5 ab5 f5] [g5 f5 eb5 d5 ~ bb4 d5 f5] [e5 g5 bb5 a5 ~ g5 e5 c5]>").s("gm_flute").gain(.10).attack(.006).decay(.14).sustain(.18).release(.08).pan(sine.range(-.65,.65).slow(2)).room(.12)
+const brass = harmony.voicing().s("gm_brass_section").struct("~ x ~ x ~ ~ x ~").gain(.065).attack(.008).decay(.10).sustain(.12).release(.05).pan(.16)
+const clave = s("<[~ ~ rim ~ rim ~ ~ ~] [rim ~ ~ rim ~ ~ rim ~]>").gain(.10).speed(1.15).pan(.22)
+const hand = s("rim ~ rim ~ [rim rim] rim ~ rim").gain(.065).speed(.73).pan(-.22)
+const skin = s("~ ~ cp ~ ~ cp ~ cp").gain(.035).speed(.6).pan(.10)
+const hats = s("hh*8").gain(".035 .016 .05 .022").hpf(5000).pan(.28)
+const bell = note("c6 ~ c6 c6 ~ c6 ~ c6").s("gm_woodblock").gain(.055).decay(.05).release(.02)
+const kick = s("bd ~ ~ ~ ~ ~ bd ~").gain(.075)
+const fill = s("~ ~ ~ ~ rim [rim rim] rim [cp rim]").gain(.06).speed(1.4)
+const intro = stack(keys, clave, hats, lead.gain(.025).struct("x ~ ~ ~ ~ ~ ~ ~"))
+const base = stack(bass, keys, clave, hand, skin, hats, kick)
+const coro = stack(base, lead, brass)
+const breakDown = stack(bass, clave, hand, bell, lead)
+const finale = stack(base, lead, brass, bell, fill)
+$: arrange([4, intro], [4, base], [8, coro], [4, breakDown], [4, finale])

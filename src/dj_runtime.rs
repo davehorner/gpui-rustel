@@ -20,7 +20,11 @@ pub struct Song {
     pub source: String,
     pub start: f64,
     pub bars: u32,
+    #[serde(default = "default_cps")]
+    pub cps: f64,
 }
+fn default_cps() -> f64 { CPS }
+impl Song { fn duration(&self) -> f64 { self.bars as f64 * CPS / self.cps } }
 #[derive(Clone, serde::Deserialize)]
 pub struct Set {
     pub songs: Vec<Song>,
@@ -44,6 +48,7 @@ impl Set {
                 || s.start < 0.
                 || s.bars == 0
                 || s.bars > 4096
+                || !s.cps.is_finite() || !(40. / 240. ..= 300. / 240.).contains(&s.cps)
                 || (i > 0 && s.start <= self.songs[i - 1].start)
             {
                 return Err("Invalid deck song".into());
@@ -245,7 +250,7 @@ fn run(
             let current = set
                 .songs
                 .iter()
-                .position(|s| cycle < s.start + s.bars as f64)
+                .position(|s| cycle < s.start + s.duration())
                 .unwrap_or(set.songs.len() - 1);
             for index in current..=(current + 1).min(set.songs.len() - 1) {
                 let deck = index % 2;
@@ -253,7 +258,7 @@ fn run(
                     .0
                     .store(set.songs[index].start.to_bits(), Ordering::Release);
                 shared.windows[deck].1.store(
-                    (set.songs[index].start + set.songs[index].bars as f64).to_bits(),
+                    (set.songs[index].start + set.songs[index].duration()).to_bits(),
                     Ordering::Release,
                 );
                 if loaded[deck].as_ref().is_none_or(|(i, track, start)| {
@@ -265,7 +270,7 @@ fn run(
                         .0
                         .store(set.songs[index].start.to_bits(), Ordering::Release);
                     shared.windows[deck].1.store(
-                        (set.songs[index].start + set.songs[index].bars as f64).to_bits(),
+                        (set.songs[index].start + set.songs[index].duration()).to_bits(),
                         Ordering::Release,
                     );
                     senders[deck]
@@ -607,7 +612,7 @@ fn deck_worker(
             if result.is_ok() {
                 if let Some(song) = &song {
                     session.set_pattern_tempo(false);
-                    session.retime(now, CPS, shared.cycle(rate) - song.start);
+                    session.retime(now, song.cps, (shared.cycle(rate) - song.start) * song.cps / CPS);
                     session.requery_active_at(now).map_err(|e| e.to_string())?;
                     let (takeover, cut) = session
                         .take_requery_takeover()
@@ -756,7 +761,7 @@ fn publish(
     let batch = rustel_runtime::ui_events::UiEventBatch::from_traces(
         now,
         cycle,
-        CPS,
+        session.cps(),
         generation,
         adapter.revision.clone(),
         traces.iter().take(256),
@@ -766,6 +771,7 @@ fn publish(
     adapter.ingest(&serde_json::json!({"ui_events":batch}).to_string())?;
     adapter.snapshot.session_file = format!("dj-track:{}", song.track);
     adapter.snapshot.demo = song.title.clone();
+    adapter.snapshot.tempo = Some(music_link::TempoSettings { bpm: song.cps * 240., top: 4, bottom: 4 });
     adapter.snapshot.transport = Some(TransportState {
         paused: false,
         view_cycle: None,

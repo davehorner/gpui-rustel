@@ -2,12 +2,23 @@
 use oxc_ast::ast::{CallExpression, Expression};
 use oxc_ast_visit::{Visit, walk};
 use std::sync::Arc;
+pub const MAX_SCENES: usize = if cfg!(target_os = "android") { 64 } else { 32 };
 #[derive(Clone, Debug)]
 pub struct Track {
     pub title: String,
     pub source: Arc<str>,
     pub bars: u32,
     pub length_source: String,
+}
+impl Track {
+    /// Explicit opt-in to source tempo; existing beatmatched sets keep 128 BPM.
+    pub fn dj_cps(&self) -> f64 {
+        self.source.lines().filter_map(|line| line.trim().strip_prefix("// @dj "))
+            .flat_map(str::split_whitespace).filter_map(|field| field.strip_prefix("bpm="))
+            .filter_map(|value| value.parse::<f64>().ok())
+            .find(|bpm| bpm.is_finite() && (40.0..=300.0).contains(bpm))
+            .unwrap_or(crate::dj::BPM) / 240.0
+    }
 }
 fn comment_length(source: &str) -> Option<(u32, String)> {
     let lines = source

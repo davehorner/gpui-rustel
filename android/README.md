@@ -17,6 +17,12 @@ effects and mixing. Score gain relationships and master gain are retained;
 the existing output limiter still handles peaks. This applies to Android's
 built-in synth/sample voices, not external MIDI instruments or desktop/web audio.
 
+Android's DJ catalogue accepts up to 64 scenes. A score can opt out of the
+default 128 BPM beatmatching with `// @dj bpm=180 bars=24`; its normal `setcpm`
+should specify the same tempo. Deck audio, source clocks and displayed durations
+then use that tempo. The set clock and overlap length remain in reference bars
+at 128 BPM, so a two-bar crossfade lasts 3.75 seconds across different tempos.
+
 The renderer uses Nightshade's standard native GPU animation, skinning, indirect
 draws, full material shaders, batching and culling. The Fox retains its imported
 texture and receives scene lighting and shadows. The earlier custom unlit Fox

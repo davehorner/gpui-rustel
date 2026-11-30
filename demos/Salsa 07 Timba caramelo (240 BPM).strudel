@@ -1,0 +1,24 @@
+// SALSA 07 TIMBA CARAMELO (240 BPM)
+// Original 24-bar miniature: modern timba, B minor.
+// @dj bpm=240 bars=24
+// @tempo bpm=240 top=4 bottom=4
+// Signature effect: bright sixteenth-note dub echoes. Duration 24.00 seconds.
+setcpm(240/4)
+const harmony = chord("<Bm9 Gmaj9 Em9 F#7>").dict("ireal")
+const bass = note("<[b1 ~ fs2 b2 ~ a2 ~ b2] [g1 ~ d2 g2 ~ fs2 ~ g2] [e2 ~ b2 e3 ~ d3 ~ e3] [fs1 ~ cs2 fs2 ~ e2 ~ as2]>").s("gm_acoustic_bass").gain(.16).attack(.003).release(.065).lpf(1200)
+const keys = note("<[[b3,fs4] ~ d5 fs4 [a4,d5] ~ fs5 d5] [[g3,d4] ~ b4 d4 [fs4,b4] ~ d5 b4] [[e4,b4] ~ g5 b4 [d5,g5] ~ b5 g5] [[fs3,cs4] ~ as4 cs4 [e4,as4] ~ cs5 as4]>").s("gm_acoustic_grand_piano").gain(.105).decay(.12).sustain(.05).release(.045).pan(-.18)
+const lead = note("<[fs5 ~ b5 a5 fs5 [d5 e5] fs5 ~] [d5 g5 b5 ~ a5 g5 [fs5 g5] ~] [b5 ~ e6 d6 b5 g5 [fs5 g5] e5] [as5 fs5 e5 ~ cs6 as5 fs5 e5]>").s("gm_muted_trumpet").gain(.10).attack(.006).decay(.14).sustain(.18).release(.08).delay(.18).delaytime(.0625).delayfeedback(.35).hpf(600)
+const brass = harmony.voicing().s("gm_brass_section").struct("x ~ ~ [x x] ~ x ~ x").gain(.065).attack(.008).decay(.10).sustain(.12).release(.05).pan(.16)
+const clave = s("<[rim ~ ~ rim ~ ~ rim ~] [~ ~ rim ~ rim ~ ~ ~]>").gain(.10).speed(1.15).pan(.22)
+const hand = s("rim [rim rim] ~ rim ~ rim [rim rim] ~").gain(.065).speed(.73).pan(-.22)
+const skin = s("~ ~ cp ~ ~ cp ~ cp").gain(.035).speed(.6).pan(.10)
+const hats = s("hh*16").gain(".035 .016 .05 .022").hpf(5000).pan(.28)
+const bell = note("c6 ~ c6 c6 ~ c6 ~ c6").s("gm_woodblock").gain(.055).decay(.05).release(.02)
+const kick = s("bd ~ ~ ~ ~ ~ bd ~").gain(.075)
+const fill = s("~ ~ ~ ~ rim [rim rim] rim [cp rim]").gain(.06).speed(1.4)
+const intro = stack(keys, clave, hats, lead.gain(.025).struct("x ~ ~ ~ ~ ~ ~ ~"))
+const base = stack(bass, keys, clave, hand, skin, hats, kick)
+const coro = stack(base, lead, brass)
+const breakDown = stack(bass, clave, hand, bell, lead)
+const finale = stack(base, lead, brass, bell, fill)
+$: arrange([4, intro], [4, base], [8, coro], [4, breakDown], [4, finale])

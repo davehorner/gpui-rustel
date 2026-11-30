@@ -147,7 +147,7 @@ impl MusicApp {
         if let Some(received)=&mut frame.snapshot && received.value.session.starts_with("dj-") {
             let snapshot=std::sync::Arc::make_mut(&mut received.value);
             let frozen=if self.dj.active {None}else{
-                self.dj.plan.as_ref().and_then(|plan|plan.queue.iter().enumerate().find(|(_,entry)|Some(entry.track)==track).map(|(i,entry)|(self.dj.cycle-plan.starts[i]).clamp(0.,entry.bars as f64)))
+                self.dj.plan.as_ref().and_then(|plan|plan.queue.iter().enumerate().find(|(_,entry)|Some(entry.track)==track).map(|(i,entry)|(self.dj.cycle-plan.starts[i]).clamp(0.,plan.duration(i))*plan.tracks[entry.track].dj_cps()/(crate::dj::BPM/240.)))
             };
             snapshot.transport=Some(music_link::TransportState{paused:!self.dj.active,view_cycle:frozen});
         }
@@ -187,8 +187,8 @@ impl MusicApp {
             .iter()
             .position(|t| t.title == launch.name)
             .unwrap_or(self.dj.catalogue.len());
-        if id >= 32 {
-            return Err("A Studio set supports 32 scenes".into());
+        if id >= crate::dj_score::MAX_SCENES {
+            return Err(format!("A Studio set supports {} scenes",crate::dj_score::MAX_SCENES));
         }
         let on_air = self
             .bridge
@@ -199,7 +199,7 @@ impl MusicApp {
             .values()
             .find(|s| s.value.session_file == format!("dj-track:{id}") && s.value.cycle >= 0.)
             .map(|s| s.value.clone());
-        let is_on_air=self.dj.active && self.dj.plan.as_ref().is_some_and(|plan|plan.queue.iter().enumerate().any(|(i,e)|e.track==id && self.dj.cycle>=plan.starts[i] && self.dj.cycle<plan.starts[i]+e.bars as f64));
+        let is_on_air=self.dj.active && self.dj.plan.as_ref().is_some_and(|plan|plan.queue.iter().enumerate().any(|(i,e)|e.track==id && self.dj.cycle>=plan.starts[i] && self.dj.cycle<plan.starts[i]+plan.duration(i)));
         if let Some(snapshot) = on_air.filter(|_|is_on_air) {
             let mut c = command();
             c.source_update = Some(launch.source.clone());
@@ -540,8 +540,8 @@ impl MusicApp {
         if tracks.is_empty() {
             return Ok(());
         }
-        if self.dj.catalogue.len() + tracks.len() > 32 {
-            return Err("A Studio set is limited to 32 scenes".into());
+        if self.dj.catalogue.len() + tracks.len() > crate::dj_score::MAX_SCENES {
+            return Err(format!("A Studio set is limited to {} scenes",crate::dj_score::MAX_SCENES));
         }
         let previous = self.dj.catalogue.clone();
         let mut queue = self.dj.queue.clone();
@@ -908,10 +908,10 @@ impl MusicApp {
         self.dj_follow_stage(cx);
         let plan=self.dj.plan.as_ref().unwrap();
         let state=self.bridge.shared.lock().unwrap();
-        let layers=plan.queue.iter().enumerate().filter(|(i,e)|self.dj.cycle>=plan.starts[*i] && self.dj.cycle<plan.starts[*i]+e.bars as f64).filter_map(|(i,e)|{
+        let layers=plan.queue.iter().enumerate().filter(|(i,e)|self.dj.cycle>=plan.starts[*i] && self.dj.cycle<plan.starts[*i]+plan.duration(*i)).filter_map(|(i,e)|{
             let suffix=if i%2==0{"-A"}else{"-B"};
             let snapshot=state.sessions.values().find(|s|s.value.session.starts_with("dj-deck-") && s.value.session.ends_with(suffix) && s.value.session_file==format!("dj-track:{}",e.track))?.value.clone();
-            Some(crate::dj_stage::Layer{index:i,title:self.dj.catalogue[e.track].title.clone(),start:plan.starts[i],end:plan.starts[i]+e.bars as f64,gain:plan.gains(self.dj.cycle,self.dj.x)[i%2],snapshot})
+            Some(crate::dj_stage::Layer{index:i,title:self.dj.catalogue[e.track].title.clone(),start:plan.starts[i],end:plan.starts[i]+plan.duration(i),gain:plan.gains(self.dj.cycle,self.dj.x)[i%2],snapshot})
         }).collect();
         if let Some(stage)=&state.dj_stage{stage.lock().unwrap().update(self.dj.cycle,planner::BPM/240.,layers);}
         drop(state);
@@ -961,7 +961,7 @@ impl MusicApp {
             let index=if current%2==deck{Some(current)}else if current+1<self.dj.queue.len(){Some(current+1)}else{None};
             if let (Some(i),Some(p))=(index,&plan) {
                 let entry=&p.queue[i];let start=p.starts[i];
-                Deck{title:p.tracks[entry.track].title.clone(),status:if !self.dj.active{"Ready"}else if cycle<start{"Cued"}else if i==current{"Playing"}else{"Mixing in"}.into(),elapsed:p.seconds((cycle-start).clamp(0.,entry.bars as f64)),length:p.seconds(entry.bars as f64),gain:gains[deck]}
+                Deck{title:p.tracks[entry.track].title.clone(),status:if !self.dj.active{"Ready"}else if cycle<start{"Cued"}else if i==current{"Playing"}else{"Mixing in"}.into(),elapsed:p.seconds((cycle-start).clamp(0.,p.duration(i))),length:p.seconds(p.duration(i)),gain:gains[deck]}
             }else{Deck{title:"End of queue".into(),status:"Empty".into(),..Default::default()}}
         }).collect();
         let snapshot=self.snapshot();let playing=if self.dj_clock().is_some(){self.dj.active}else{snapshot.as_ref().is_some_and(|s|s.transport.as_ref().is_some_and(|t|!t.paused))};

@@ -1,0 +1,24 @@
+// SALSA 03 COBRE BRAVO (180 BPM)
+// Original 24-bar miniature: salsa dura, C minor.
+// @dj bpm=180 bars=24
+// @tempo bpm=180 top=4 bottom=4
+// Signature effect: gritty brass saturation. Duration 32.00 seconds.
+setcpm(180/4)
+const harmony = chord("<Cm9 Fm9 Dm7b5 G7>").dict("ireal")
+const bass = note("<[~ c2 ~ g2 ~ ~ bb2 c3] [~ f1 ~ c2 ~ ~ eb2 f2] [~ d2 ~ ab2 ~ ~ c3 d3] [~ g1 ~ d2 ~ ~ f2 b2]>").s("gm_acoustic_bass").gain(.16).attack(.003).release(.065).lpf(1200)
+const keys = note("<[[c4,eb4] g4 [bb4,eb5] g4 ~ [c5,eb5] g4 ~] [[f3,ab3] c4 [eb5,ab5] c4 ~ [f5,ab5] c4 ~] [[d4,f4] ab4 [c5,f5] ab4 ~ [d5,f5] ab4 ~] [[g3,b3] d4 [f5,b5] d4 ~ [g5,b5] d4 ~]>").s("gm_acoustic_grand_piano").gain(.105).decay(.12).sustain(.05).release(.045).pan(-.18)
+const lead = note("<[g4 ~ c5 eb5 ~ ~ g5 eb5] [c5 ~ f5 ab5 ~ ~ c6 ab5] [ab4 ~ d5 f5 ~ ~ ab5 f5] [b4 d5 g5 ~ f5 d5 b4 g4]>").s("gm_brass_section").gain(.10).attack(.006).decay(.14).sustain(.18).release(.08).distort(.14).hpf(180)
+const brass = harmony.voicing().s("gm_brass_section").struct("~ ~ x ~ x ~ [x x] ~").gain(.065).attack(.008).decay(.10).sustain(.12).release(.05).pan(.16)
+const clave = s("<[rim ~ ~ rim ~ ~ rim ~] [~ ~ rim ~ rim ~ ~ ~]>").gain(.10).speed(1.15).pan(.22)
+const hand = s("rim ~ rim [rim rim] ~ rim rim ~").gain(.065).speed(.73).pan(-.22)
+const skin = s("~ ~ cp ~ ~ cp ~ cp").gain(.035).speed(.6).pan(.10)
+const hats = s("hh*8").gain(".035 .016 .05 .022").hpf(5000).pan(.28)
+const bell = note("c6 ~ c6 c6 ~ c6 ~ c6").s("gm_woodblock").gain(.055).decay(.05).release(.02)
+const kick = s("bd ~ ~ ~ ~ ~ bd ~").gain(.075)
+const fill = s("~ ~ ~ ~ rim [rim rim] rim [cp rim]").gain(.06).speed(1.4)
+const intro = stack(keys, clave, hats, lead.gain(.025).struct("x ~ ~ ~ ~ ~ ~ ~"))
+const base = stack(bass, keys, clave, hand, skin, hats, kick)
+const coro = stack(base, lead, brass)
+const breakDown = stack(bass, clave, hand, bell, lead)
+const finale = stack(base, lead, brass, bell, fill)
+$: arrange([4, intro], [4, base], [8, coro], [4, breakDown], [4, finale])

@@ -1,0 +1,24 @@
+// SALSA 02 CALLEJON DE MADERA (168 BPM)
+// Original 24-bar miniature: son montuno, A minor.
+// @dj bpm=168 bars=24
+// @tempo bpm=168 top=4 bottom=4
+// Signature effect: short slapback echo. Duration 34.29 seconds.
+setcpm(168/4)
+const harmony = chord("<Am7 Dm7 E7 Am7>").dict("ireal")
+const bass = note("<[~ a1 ~ e2 ~ ~ g2 a2] [~ d2 ~ a2 ~ ~ c3 d3] [~ e2 ~ b2 ~ ~ d3 gs2] [~ a1 ~ e2 ~ a2 e2 ~]>").s("gm_acoustic_bass").gain(.16).attack(.003).release(.065).lpf(1200)
+const keys = note("<[a3 e4 ~ c5 e4 ~ g4 e4] [d4 a4 ~ f5 a4 ~ c5 a4] [e4 b4 ~ gs5 b4 ~ d5 b4] [a3 e4 c5 ~ g4 e4 ~ c4]>").s("gm_acoustic_grand_piano").gain(.105).decay(.12).sustain(.05).release(.045).pan(-.18)
+const lead = note("<[e5 e5 ~ a5 ~ g5 e5 c5] [f5 ~ a5 a5 ~ f5 d5 ~] [b4 e5 gs5 ~ b5 gs5 e5 d5] [c5 ~ e5 a5 ~ e5 c5 ~]>").s("gm_acoustic_guitar_nylon").gain(.10).attack(.006).decay(.14).sustain(.18).release(.08).delay(.08).delaytime(.125).delayfeedback(.16).lpf(2600)
+const brass = harmony.voicing().s("gm_brass_section").struct("~ x ~ ~ x ~ x ~").gain(.065).attack(.008).decay(.10).sustain(.12).release(.05).pan(.16)
+const clave = s("<[~ ~ rim ~ rim ~ ~ ~] [rim ~ ~ rim ~ ~ rim ~]>").gain(.10).speed(1.15).pan(.22)
+const hand = s("rim rim ~ rim ~ rim [rim rim] ~").gain(.065).speed(.73).pan(-.22)
+const skin = s("~ ~ cp ~ ~ cp ~ cp").gain(.035).speed(.6).pan(.10)
+const hats = s("hh ~ hh hh ~ hh ~ hh").gain(".035 .016 .05 .022").hpf(5000).pan(.28)
+const bell = note("c6 ~ c6 c6 ~ c6 ~ c6").s("gm_woodblock").gain(.055).decay(.05).release(.02)
+const kick = s("bd ~ ~ ~ ~ ~ bd ~").gain(.075)
+const fill = s("~ ~ ~ ~ rim [rim rim] rim [cp rim]").gain(.06).speed(1.4)
+const intro = stack(keys, clave, hats, lead.gain(.025).struct("x ~ ~ ~ ~ ~ ~ ~"))
+const base = stack(bass, keys, clave, hand, skin, hats, kick)
+const coro = stack(base, lead, brass)
+const breakDown = stack(bass, clave, hand, bell, lead)
+const finale = stack(base, lead, brass, bell, fill)
+$: arrange([4, intro], [4, base], [8, coro], [4, breakDown], [4, finale])

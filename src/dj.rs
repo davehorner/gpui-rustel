@@ -93,7 +93,9 @@ impl Plan {
         let mut at = 0.;
         for (i, e) in queue.iter().enumerate() {
             starts.push(at);
-            at += e.bars as f64;
+            let duration = e.bars as f64 * (BPM / 240.) / tracks[e.track].dj_cps();
+            if duration < fade as f64 * 2. { return Err("Each song must last at least twice the overlap".into()); }
+            at += duration;
             if i + 1 < queue.len() {
                 at -= fade as f64;
             }
@@ -138,6 +140,9 @@ impl Plan {
             );
         }
         let next = Self::with_tracks(queue, fade, tracks)?;
+        if (0..protected.min(self.queue.len())).any(|i| (self.duration(i)-next.duration(i)).abs()>1e-8) {
+            return Err("Tempo of an on-air or imminent song cannot change during playback".into());
+        }
         if next
             .starts
             .iter()
@@ -149,12 +154,16 @@ impl Plan {
         Ok(next)
     }
     pub fn deck_plan(&self) -> serde_json::Value {
-        serde_json::json!({"total":self.total,"songs":self.queue.iter().enumerate().map(|(i,e)|serde_json::json!({"track":e.track,"title":self.tracks[e.track].title,"source":self.tracks[e.track].source,"start":self.starts[i],"bars":e.bars})).collect::<Vec<_>>()})
+        serde_json::json!({"total":self.total,"songs":self.queue.iter().enumerate().map(|(i,e)|serde_json::json!({"track":e.track,"title":self.tracks[e.track].title,"source":self.tracks[e.track].source,"start":self.starts[i],"bars":e.bars,"cps":self.tracks[e.track].dj_cps()})).collect::<Vec<_>>()})
+    }
+    pub fn duration(&self, index: usize) -> f64 {
+        let entry = &self.queue[index];
+        entry.bars as f64 * (BPM / 240.) / self.tracks[entry.track].dj_cps()
     }
     /// The outgoing track remains current until its authored end.
     pub fn current(&self, cycle: f64) -> usize {
         (0..self.queue.len())
-            .find(|&i| cycle < self.starts[i] + self.queue[i].bars as f64)
+            .find(|&i| cycle < self.starts[i] + self.duration(i))
             .unwrap_or(self.queue.len() - 1)
     }
     /// Prefer the louder on-air scene during overlap, then keep following it.
@@ -168,7 +177,7 @@ impl Plan {
     }
     pub fn position(&self, cycle: f64) -> f32 {
         let i = self.current(cycle);
-        let end = self.starts[i] + self.queue[i].bars as f64;
+        let end = self.starts[i] + self.duration(i);
         let p = if i + 1 < self.queue.len() {
             ((cycle - (end - self.fade as f64)) / self.fade as f64).clamp(0., 1.)
         } else {
@@ -266,6 +275,20 @@ mod tests {
         assert_eq!(p.gains(90., 0.), [1., 0.]);
         assert!(p.gains(90., 1.)[0] < 0.00001);
         assert_eq!(p.gains(90., 1.)[1], 1.);
+    }
+    #[test]
+    fn source_tempos_preserve_seconds_and_crossfade_boundaries() {
+        let slow=Track::parse("Slow", "// @dj bpm=160 bars=24\nsetcpm(160/4)\n$: note('c4').s('sine')").unwrap();
+        let fast=Track::parse("Fast", "// @dj bpm=240 bars=24\nsetcpm(240/4)\n$: note('c4').s('sine')").unwrap();
+        let p=Plan::with_tracks(vec![Entry{track:0,bars:24},Entry{track:1,bars:24}],2,Arc::new(vec![slow,fast])).unwrap();
+        assert!((p.seconds(p.duration(0))-36.).abs()<1e-8);
+        assert!((p.seconds(p.duration(1))-24.).abs()<1e-8);
+        assert!((p.seconds(p.total)-(36.+24.-3.75)).abs()<1e-8);
+        let midpoint=p.starts[1]+1.;
+        let gains=p.gains(midpoint,p.position(midpoint));
+        assert!((gains[0]-gains[1]).abs()<1e-6);
+        assert_eq!(p.current(p.duration(0)),1);
+        assert!((p.deck_plan()["songs"][1]["cps"].as_f64().unwrap()-1.).abs()<1e-8);
     }
     #[test]
     fn invalid_queue_and_overlapping_same_deck_are_refused() {

@@ -168,3 +168,15 @@ diff --git a/crates/runtime/src/live.rs b/crates/runtime/src/live.rs
      }
  
      pub fn pending(&self) -> usize {
+diff --git a/crates/studio/src/scenes.rs b/crates/studio/src/scenes.rs
+--- a/crates/studio/src/scenes.rs
++++ b/crates/studio/src/scenes.rs
+@@ -828,7 +828,7 @@
+         }
+         let value: serde_json::Value = serde_json::from_str(text).ok()?;
+         let documents = value["documents"].as_array()?;
+-        if documents.is_empty() || documents.len() > 32 {
++        if documents.is_empty() || documents.len() > if cfg!(target_os = "android") { 64 } else { 32 } {
+             return None;
+         }
+         let mut set = Self::empty(PathBuf::from("browser"));
