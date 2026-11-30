@@ -1,0 +1,241 @@
+{
+  "date": "2026-11-29",
+  "browser": "Chrome/157.0.8103.79",
+  "renderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 4080 (0x00002704) Direct3D11 vs_5_0 ps_5_0, D3D11-32.0.16.1742)",
+  "mode": "materials=full in both variants",
+  "resolution": [
+    640,
+    360
+  ],
+  "scope": "Rustel exported create_foxy_renderer, embedded Fox import, fixed paused music snapshot, first real GPU frame readback and canvas display; excludes audio engine and GPUI shell",
+  "method": "4 alternating pairs in fresh targets after one warmup pair; local HTTP, uncompressed WASM; no builds/tests during samples; OS/driver caches not cleared",
+  "summary": {
+    "before": {
+      "medianMs": 6270.899999976158,
+      "minMs": 3663.7000000476837,
+      "maxMs": 8317.399999976158
+    },
+    "after": {
+      "medianMs": 1559.5,
+      "minMs": 1292.5,
+      "maxMs": 1670.2999999523163
+    }
+  },
+  "rows": [
+    {
+      "label": "before",
+      "index": 0,
+      "warmup": true,
+      "readyMs": 10237.699999928474,
+      "wasmMs": 320.6999999284744,
+      "constructedMs": 1442.7999999523163,
+      "completedMs": 10158.5,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [],
+      "wasmResources": [
+        {
+          "duration": 279.7999999523163,
+          "bytes": 51628466
+        }
+      ]
+    },
+    {
+      "label": "after",
+      "index": 0,
+      "warmup": true,
+      "readyMs": 1893.3999999761581,
+      "wasmMs": 263.3000000715256,
+      "constructedMs": 1302.2000000476837,
+      "completedMs": 1784.8000000715256,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [
+        "Depth Prepass Pipeline",
+        "Opaque Mesh Pipeline",
+        "Skinned Mesh Pipeline",
+        "Skinned Mesh Blend Opaque Depth Prepass Pipeline",
+        "Skinned Mesh OIT Pipeline",
+        "Skinned Mesh OIT Composite Pipeline"
+      ],
+      "wasmResources": [
+        {
+          "duration": 233.60000002384186,
+          "bytes": 50846069
+        }
+      ]
+    },
+    {
+      "label": "after",
+      "index": 1,
+      "warmup": false,
+      "readyMs": 1517.2000000476837,
+      "wasmMs": 309.5,
+      "constructedMs": 1229.6000000238419,
+      "completedMs": 1439.5,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [
+        "Depth Prepass Pipeline",
+        "Opaque Mesh Pipeline",
+        "Skinned Mesh Pipeline",
+        "Skinned Mesh Blend Opaque Depth Prepass Pipeline",
+        "Skinned Mesh OIT Pipeline",
+        "Skinned Mesh OIT Composite Pipeline"
+      ],
+      "wasmResources": [
+        {
+          "duration": 269.7000000476837,
+          "bytes": 50846069
+        }
+      ]
+    },
+    {
+      "label": "before",
+      "index": 1,
+      "warmup": false,
+      "readyMs": 4255.5,
+      "wasmMs": 265.90000009536743,
+      "constructedMs": 1091.8000000715256,
+      "completedMs": 4172.5,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [],
+      "wasmResources": [
+        {
+          "duration": 229.10000002384186,
+          "bytes": 51628466
+        }
+      ]
+    },
+    {
+      "label": "before",
+      "index": 2,
+      "warmup": false,
+      "readyMs": 8286.299999952316,
+      "wasmMs": 266.2000000476837,
+      "constructedMs": 1244.1000000238419,
+      "completedMs": 8228.5,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [],
+      "wasmResources": [
+        {
+          "duration": 235.10000002384186,
+          "bytes": 51628466
+        }
+      ]
+    },
+    {
+      "label": "after",
+      "index": 2,
+      "warmup": false,
+      "readyMs": 1601.7999999523163,
+      "wasmMs": 217.60000002384186,
+      "constructedMs": 1213.5,
+      "completedMs": 1541.8999999761581,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [
+        "Depth Prepass Pipeline",
+        "Opaque Mesh Pipeline",
+        "Skinned Mesh Pipeline",
+        "Skinned Mesh Blend Opaque Depth Prepass Pipeline",
+        "Skinned Mesh OIT Pipeline",
+        "Skinned Mesh OIT Composite Pipeline"
+      ],
+      "wasmResources": [
+        {
+          "duration": 186.39999997615814,
+          "bytes": 50846069
+        }
+      ]
+    },
+    {
+      "label": "after",
+      "index": 3,
+      "warmup": false,
+      "readyMs": 1292.5,
+      "wasmMs": 307.3000000715256,
+      "constructedMs": 1041.1000000238419,
+      "completedMs": 1229.6000000238419,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [
+        "Depth Prepass Pipeline",
+        "Opaque Mesh Pipeline",
+        "Skinned Mesh Pipeline",
+        "Skinned Mesh Blend Opaque Depth Prepass Pipeline",
+        "Skinned Mesh OIT Pipeline",
+        "Skinned Mesh OIT Composite Pipeline"
+      ],
+      "wasmResources": [
+        {
+          "duration": 272.5,
+          "bytes": 50846069
+        }
+      ]
+    },
+    {
+      "label": "before",
+      "index": 3,
+      "warmup": false,
+      "readyMs": 3663.7000000476837,
+      "wasmMs": 247.39999997615814,
+      "constructedMs": 996.6000000238419,
+      "completedMs": 3615.399999976158,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [],
+      "wasmResources": [
+        {
+          "duration": 207.79999995231628,
+          "bytes": 51628466
+        }
+      ]
+    },
+    {
+      "label": "before",
+      "index": 4,
+      "warmup": false,
+      "readyMs": 8317.399999976158,
+      "wasmMs": 237.80000007152557,
+      "constructedMs": 1270,
+      "completedMs": 8259.700000047684,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [],
+      "wasmResources": [
+        {
+          "duration": 208.60000002384186,
+          "bytes": 51628466
+        }
+      ]
+    },
+    {
+      "label": "after",
+      "index": 4,
+      "warmup": false,
+      "readyMs": 1670.2999999523163,
+      "wasmMs": 252.09999990463257,
+      "constructedMs": 1282.0999999046326,
+      "completedMs": 1612.0999999046326,
+      "pixelHash": "2376769b",
+      "colors": 123,
+      "pipelinesCreatedOnUse": [
+        "Depth Prepass Pipeline",
+        "Opaque Mesh Pipeline",
+        "Skinned Mesh Pipeline",
+        "Skinned Mesh Blend Opaque Depth Prepass Pipeline",
+        "Skinned Mesh OIT Pipeline",
+        "Skinned Mesh OIT Composite Pipeline"
+      ],
+      "wasmResources": [
+        {
+          "duration": 219.69999992847443,
+          "bytes": 50846069
+        }
+      ]
+    }
+  ]
+}

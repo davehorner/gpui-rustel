@@ -88,6 +88,19 @@ impl Stage {
         h: u32,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let connection = ViewerConnection::default();
+        // ViewerRuntime renders during construction. Configure its first frame,
+        // rather than baking the viewer sky/effects and disabling them afterward.
+        for action in [
+            nightshade_viewer_core::ViewerAction::SetGrid(false),
+            nightshade_viewer_core::ViewerAction::SetShowSky(false),
+            nightshade_viewer_core::ViewerAction::SetAtmosphere(0),
+            nightshade_viewer_core::ViewerAction::SetBloom(false),
+            nightshade_viewer_core::ViewerAction::SetSsao(false),
+        ] {
+            connection
+                .submit(action)
+                .expect("initial stage action queue has capacity");
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let agent_port = settings.lock().unwrap().agent_port;
         #[cfg(target_arch = "wasm32")]
@@ -109,15 +122,6 @@ impl Stage {
             },
         )
         .await?;
-        for action in [
-            nightshade_viewer_core::ViewerAction::SetGrid(false),
-            nightshade_viewer_core::ViewerAction::SetShowSky(false),
-            nightshade_viewer_core::ViewerAction::SetAtmosphere(0),
-            nightshade_viewer_core::ViewerAction::SetBloom(false),
-            nightshade_viewer_core::ViewerAction::SetSsao(false),
-        ] {
-            let _ = connection.submit(action);
-        }
         host.world
             .res_mut::<nightshade_render::data::config::RenderSettings>()
             .clear_color = [0.003, 0.006, 0.012, 1.];
@@ -974,6 +978,19 @@ mod gpu_tests {
             640,
         ))
         .unwrap();
+        // These must be applied by the constructor's first render, before the
+        // stage submits any subsequent frames.
+        let render = stage
+            .host
+            .world
+            .res::<nightshade_render::data::config::RenderSettings>();
+        assert!(!render.show_sky);
+        assert!(!render.bloom_enabled);
+        assert!(!render.ssao_enabled);
+        assert!(matches!(
+            render.atmosphere,
+            nightshade_render::data::config::Atmosphere::None
+        ));
         shared.lock().unwrap().receive_snapshot(snapshot.clone());
         for _ in 0..10 {
             stage.render().unwrap();
@@ -1030,7 +1047,10 @@ mod gpu_tests {
         let mut later = snapshot.clone();
         later.cycle = 0.35;
         later.transport.as_mut().unwrap().view_cycle = Some(0.35);
-        shared.lock().unwrap().receive_snapshot(later);
+        // A paused transport intentionally uses the idle pose. Exercise a
+        // playing score before checking that returning to pause stays stable.
+        later.transport.as_mut().unwrap().paused = false;
+        shared.lock().unwrap().receive_snapshot(later.clone());
         stage.render().unwrap();
         let after = pose(&stage);
         assert!(
@@ -1038,9 +1058,13 @@ mod gpu_tests {
             "GPU skeletal animation must be extracted"
         );
         assert_ne!(before, after, "skeletal pose must advance with the score");
+        later.transport.as_mut().unwrap().paused = true;
+        shared.lock().unwrap().receive_snapshot(later);
+        stage.render().unwrap();
+        let paused = pose(&stage);
         stage.render().unwrap();
         assert_eq!(
-            after,
+            paused,
             pose(&stage),
             "pause must freeze skeleton and root motion"
         );

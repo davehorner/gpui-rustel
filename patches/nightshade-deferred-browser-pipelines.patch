@@ -1,0 +1,452 @@
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/build.rs
+@@ -473,6 +473,69 @@
+     pub fn samples(mut self, samples: u32) -> Self {
+         self.samples = samples;
+         self
++    }
++
++    /// Browser pipelines are compiled when first bound, so unused material
++    /// variants do not delay the first scene frame. Native construction stays eager.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub fn make_scene(self) -> SceneRenderPipeline {
++        self.make()
++    }
++
++    #[cfg(target_arch = "wasm32")]
++    pub fn make_scene(self) -> SceneRenderPipeline {
++        let device = self.device.clone();
++        let shader = self.shader.clone();
++        let layout = self.layout.cloned();
++        let label = self.label.to_owned();
++        let vertex = self.vertex.to_owned();
++        let fragment = self.fragment.to_owned();
++        let layouts: Vec<_> = self
++            .buffers
++            .iter()
++            .map(|buffer| {
++                (
++                    buffer.array_stride,
++                    buffer.step_mode,
++                    buffer.attributes.to_vec(),
++                )
++            })
++            .collect();
++        let targets = self.targets;
++        let shades = self.shades;
++        let depth = self.depth;
++        let topology = self.topology;
++        let winding = self.winding;
++        let cull = self.cull;
++        let samples = self.samples;
++        SceneRenderPipeline::new(move || {
++            super::stagger::checkpoint(&format!("Creating scene pipeline on first use: {label}"));
++            let buffers: Vec<_> = layouts
++                .iter()
++                .map(|(stride, mode, attributes)| wgpu::VertexBufferLayout {
++                    array_stride: *stride,
++                    step_mode: *mode,
++                    attributes,
++                })
++                .collect();
++            Pipe {
++                device: &device,
++                label: &label,
++                shader: &shader,
++                layout: layout.as_ref(),
++                buffers: &buffers,
++                targets,
++                shades,
++                depth,
++                topology,
++                winding,
++                cull,
++                vertex: &vertex,
++                fragment: &fragment,
++                samples,
++            }
++            .make()
++        })
+     }
+ 
+     pub fn make(self) -> wgpu::RenderPipeline {
+@@ -509,3 +572,43 @@
+             })
+     }
+ }
++
++#[cfg(not(target_arch = "wasm32"))]
++pub type SceneRenderPipeline = wgpu::RenderPipeline;
++
++/// Owns a browser pipeline recipe and retains the first compiled result.
++#[cfg(target_arch = "wasm32")]
++#[derive(Clone)]
++pub struct SceneRenderPipeline(std::rc::Rc<DeferredScenePipeline>);
++
++#[cfg(target_arch = "wasm32")]
++struct DeferredScenePipeline {
++    pipeline: std::cell::OnceCell<wgpu::RenderPipeline>,
++    create: std::cell::RefCell<Option<Box<dyn FnOnce() -> wgpu::RenderPipeline>>>,
++}
++
++#[cfg(target_arch = "wasm32")]
++impl SceneRenderPipeline {
++    fn new(create: impl FnOnce() -> wgpu::RenderPipeline + 'static) -> Self {
++        Self(std::rc::Rc::new(DeferredScenePipeline {
++            pipeline: std::cell::OnceCell::new(),
++            create: std::cell::RefCell::new(Some(Box::new(create))),
++        }))
++    }
++}
++
++#[cfg(target_arch = "wasm32")]
++impl std::ops::Deref for SceneRenderPipeline {
++    type Target = wgpu::RenderPipeline;
++    fn deref(&self) -> &Self::Target {
++        self.0.pipeline.get_or_init(|| {
++            let create = self
++                .0
++                .create
++                .borrow_mut()
++                .take()
++                .expect("scene pipeline recipe is initialized once");
++            create()
++        })
++    }
++}
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass.rs
+@@ -1,3 +1,4 @@
++use nightshade_wgpu::backend::build::SceneRenderPipeline;
+ use nightshade_wgpu::wgpu;
+ mod batching;
+ mod bind_groups;
+@@ -18,8 +19,8 @@
+ use super::world_state::{WorldGpuBuffers, WorldRenderState};
+ 
+ pub(super) struct MeshOit {
+-    pub pipeline: wgpu::RenderPipeline,
+-    pub composite_pipeline: wgpu::RenderPipeline,
++    pub pipeline: SceneRenderPipeline,
++    pub composite_pipeline: SceneRenderPipeline,
+     pub accum_texture: wgpu::Texture,
+     pub accum_view: wgpu::TextureView,
+     pub reveal_texture: wgpu::Texture,
+@@ -38,7 +39,7 @@
+     pub sampler: wgpu::Sampler,
+     pub size: (u32, u32),
+     pub mip_views: Vec<wgpu::TextureView>,
+-    pub downsample_pipeline: wgpu::RenderPipeline,
++    pub downsample_pipeline: SceneRenderPipeline,
+     pub downsample_layout: wgpu::BindGroupLayout,
+     pub downsample_sampler: wgpu::Sampler,
+ }
+@@ -130,12 +131,12 @@
+ }
+ 
+ pub(super) struct MeshPipelines {
+-    pub opaque: wgpu::RenderPipeline,
+-    pub opaque_double_sided: wgpu::RenderPipeline,
+-    pub overlay: wgpu::RenderPipeline,
+-    pub overlay_double_sided: wgpu::RenderPipeline,
+-    pub depth_prepass: wgpu::RenderPipeline,
+-    pub blend_depth_prepass: wgpu::RenderPipeline,
++    pub opaque: SceneRenderPipeline,
++    pub opaque_double_sided: SceneRenderPipeline,
++    pub overlay: SceneRenderPipeline,
++    pub overlay_double_sided: SceneRenderPipeline,
++    pub depth_prepass: SceneRenderPipeline,
++    pub blend_depth_prepass: SceneRenderPipeline,
+     pub overlay_depth_texture: wgpu::Texture,
+     pub overlay_depth_view: wgpu::TextureView,
+ }
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/mesh/pass/constructor.rs
+@@ -264,7 +264,7 @@
+             blend: None,
+             write_mask: wgpu::ColorWrites::ALL,
+         })
+-        .make();
++        .make_scene();
+         let transmission_downsample_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+             label: Some("Mesh Transmission Downsample Sampler"),
+             address_mode_u: wgpu::AddressMode::ClampToEdge,
+@@ -497,7 +497,7 @@
+             .cull()
+             .vertex("vs_main")
+             .fragment("fs_main")
+-            .make();
++            .make_scene();
+ 
+         let opaque_double_sided_pipeline =
+             build::Pipe::new(device, "Opaque Double-Sided Mesh Pipeline", &shader)
+@@ -507,7 +507,7 @@
+                 .depth(build::depth_state(depth_format, true))
+                 .vertex("vs_main")
+                 .fragment("fs_main")
+-                .make();
++                .make_scene();
+ 
+         let overlay_opaque_pipeline =
+             build::Pipe::new(device, "Overlay Opaque Mesh Pipeline", &shader)
+@@ -518,7 +518,7 @@
+                 .cull()
+                 .vertex("vs_main")
+                 .fragment("fs_main")
+-                .make();
++                .make_scene();
+ 
+         let vertex_buffer_layout2 = wgpu::VertexBufferLayout {
+             array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+@@ -534,7 +534,7 @@
+                 .depth(build::depth_nearer(depth_format))
+                 .vertex("vs_main")
+                 .fragment("fs_main")
+-                .make();
++                .make_scene();
+ 
+         let depth_prepass_vertex_buffer_layout = wgpu::VertexBufferLayout {
+             array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
+@@ -550,7 +550,7 @@
+                 .cull()
+                 .vertex("vs_main")
+                 .fragment("fs_main")
+-                .make();
++                .make_scene();
+ 
+         let oit_pipeline = build::Pipe::new(device, "OIT Mesh Pipeline", &oit_shader)
+             .layout(&pipeline_layout)
+@@ -606,7 +606,7 @@
+             .depth(build::depth_state(depth_format, false))
+             .vertex("vs_main")
+             .fragment("fs_main")
+-            .make();
++            .make_scene();
+ 
+         let blend_opaque_depth_prepass_pipeline =
+             build::Pipe::new(device, "Blend Opaque Depth Prepass Pipeline", &oit_shader)
+@@ -619,7 +619,7 @@
+                 .depth(build::depth_nearer(depth_format))
+                 .vertex("vs_main")
+                 .fragment("fs_blend_opaque_prepass")
+-                .make();
++                .make_scene();
+ 
+         let composite_bind_group_layout = build::bind_layout(
+             device,
+@@ -660,7 +660,7 @@
+                 })
+                 .vertex("vs_main")
+                 .fragment("fs_main")
+-                .make();
++                .make_scene();
+ 
+         let vertex_buffer = build::buffer(
+             device,
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass.rs
+@@ -1,3 +1,4 @@
++use nightshade_wgpu::backend::build::SceneRenderPipeline;
+ use nightshade_wgpu::backend::build;
+ use nightshade_wgpu::wgpu;
+ mod constructor;
+@@ -42,8 +43,8 @@
+ }
+ 
+ pub(super) struct SkinnedOit {
+-    pub render_pipeline: wgpu::RenderPipeline,
+-    pub composite_pipeline: wgpu::RenderPipeline,
++    pub render_pipeline: SceneRenderPipeline,
++    pub composite_pipeline: SceneRenderPipeline,
+     pub composite_layout: wgpu::BindGroupLayout,
+     pub accum_texture: wgpu::Texture,
+     pub accum_view: wgpu::TextureView,
+@@ -155,8 +156,8 @@
+     pub(super) aim: super::aim::SkinnedAimGpu,
+     pub(super) spring: super::spring::SkinnedSpringGpu,
+ 
+-    pub(super) render_pipeline: wgpu::RenderPipeline,
+-    pub(super) blend_opaque_depth_prepass_pipeline: wgpu::RenderPipeline,
++    pub(super) render_pipeline: SceneRenderPipeline,
++    pub(super) blend_opaque_depth_prepass_pipeline: SceneRenderPipeline,
+ 
+     pub(super) ltc: nightshade_wgpu_shading::backend::ltc::LtcTextures,
+     pub(super) air: nightshade_wgpu_shading::backend::fog::AirReads,
+diff --git a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass/constructor.rs b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass/constructor.rs
+--- a/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass/constructor.rs
++++ b/crates/plugins/draw/nightshade-wgpu-geometry/src/systems/geometry/skinned_mesh/pass/constructor.rs
+@@ -559,7 +559,7 @@
+                 .depth(build::depth_state(depth_format, true))
+                 .vertex("vs_main")
+                 .fragment("fs_main")
+-                .make();
++                .make_scene();
+ 
+         let skinned_mesh_oit_shader = composer.compile_wgsl_with_defs(
+             device,
+@@ -622,7 +622,7 @@
+         .depth(build::depth_state(depth_format, false))
+         .vertex("vs_main")
+         .fragment("fs_main")
+-        .make();
++        .make_scene();
+ 
+         let blend_opaque_depth_prepass_pipeline = build::Pipe::new(
+             device,
+@@ -634,7 +634,7 @@
+         .depth(build::depth_nearer(depth_format))
+         .vertex("vs_main")
+         .fragment("fs_blend_opaque_prepass")
+-        .make();
++        .make_scene();
+ 
+         let oit_composite_shader = composer.compile_wgsl(
+             device,
+@@ -679,7 +679,7 @@
+         })
+         .vertex("vs_main")
+         .fragment("fs_main")
+-        .make();
++        .make_scene();
+ 
+         let cluster_compute = nightshade_wgpu_shading::backend::cluster::ClusterCompute::new(build);
+         let cluster_bounds_pipeline = cluster_compute.bounds_pipeline;
+diff --git a/crates/plugins/draw/nightshade-wgpu-sky/src/systems/sky.rs b/crates/plugins/draw/nightshade-wgpu-sky/src/systems/sky.rs
+--- a/crates/plugins/draw/nightshade-wgpu-sky/src/systems/sky.rs
++++ b/crates/plugins/draw/nightshade-wgpu-sky/src/systems/sky.rs
+@@ -36,15 +36,15 @@
+ pub struct SkyPass {
+     uniform_buffer: wgpu::Buffer,
+     procedural_bind_group: wgpu::BindGroup,
+-    sky_pipeline: wgpu::RenderPipeline,
+-    cloudy_sky_pipeline: wgpu::RenderPipeline,
+-    space_pipeline: wgpu::RenderPipeline,
+-    nebula_pipeline: wgpu::RenderPipeline,
+-    sunset_pipeline: wgpu::RenderPipeline,
+-    day_night_pipeline: wgpu::RenderPipeline,
++    sky_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
++    cloudy_sky_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
++    space_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
++    nebula_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
++    sunset_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
++    day_night_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
+     hdr_bind_group: wgpu::BindGroup,
+-    hdr_pipeline: wgpu::RenderPipeline,
+-    hdr_lod_pipeline: wgpu::RenderPipeline,
++    hdr_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
++    hdr_lod_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
+     cubemap_texture: wgpu::Texture,
+     cubemap_view: wgpu::TextureView,
+     sampler: wgpu::Sampler,
+@@ -71,7 +71,7 @@
+     shader: &wgpu::ShaderModule,
+     fragment_entry: &str,
+     color_format: wgpu::TextureFormat,
+-) -> wgpu::RenderPipeline {
++) -> nightshade_wgpu::backend::build::SceneRenderPipeline {
+     build::Pipe::new(device, label, shader)
+         .layout(layout)
+         .target(wgpu::ColorTargetState {
+@@ -81,7 +81,7 @@
+         })
+         .vertex("vs_sky")
+         .fragment(fragment_entry)
+-        .make()
++        .make_scene()
+ }
+ 
+ impl SkyPass {
+diff --git a/crates/plugins/draw/nightshade-wgpu-shading/src/systems/fog.rs b/crates/plugins/draw/nightshade-wgpu-shading/src/systems/fog.rs
+--- a/crates/plugins/draw/nightshade-wgpu-shading/src/systems/fog.rs
++++ b/crates/plugins/draw/nightshade-wgpu-shading/src/systems/fog.rs
+@@ -51,7 +51,7 @@
+     scatter_groups: Option<[wgpu::BindGroup; 2]>,
+     march_pipeline: wgpu::ComputePipeline,
+     march_groups: [wgpu::BindGroup; 2],
+-    sky_pipeline: wgpu::RenderPipeline,
++    sky_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
+     sky_group: wgpu::BindGroup,
+     frame: u32,
+ }
+@@ -306,7 +306,7 @@
+             .depth(build::depth_matched(depth_format))
+             .vertex("vs_main")
+             .fragment("fs_main")
+-            .make();
++            .make_scene();
+ 
+         Self {
+             scatter,
+diff --git a/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/cache.rs b/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/cache.rs
+--- a/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/cache.rs
++++ b/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/cache.rs
+@@ -52,7 +52,7 @@
+     indirect_pipeline: wgpu::ComputePipeline,
+     bake_pipeline: wgpu::ComputePipeline,
+     cast_pipeline: wgpu::ComputePipeline,
+-    write_pipeline: wgpu::RenderPipeline,
++    write_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
+     edit_data: Vec<GpuEdit>,
+     edit_entities: Vec<Entity>,
+     previous: HashMap<Entity, (u32, GpuEdit)>,
+@@ -555,7 +555,7 @@
+             .depth(build::depth_state(wgpu::TextureFormat::Depth32Float, true))
+             .vertex("vs_main")
+             .fragment("fs_main")
+-            .make();
++            .make_scene();
+ 
+         let clipmap = SdfClipmap::default();
+         Self {
+diff --git a/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs b/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs
+--- a/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs
++++ b/crates/plugins/draw/nightshade-wgpu-sdf/src/systems/sdf.rs
+@@ -289,12 +289,12 @@
+ }
+ 
+ pub struct SdfMarchPass {
+-    pipeline: wgpu::RenderPipeline,
++    pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
+     shade_layout: wgpu::BindGroupLayout,
+     tile_layout: wgpu::BindGroupLayout,
+     tile_pipeline: wgpu::ComputePipeline,
+     upscale_layout: wgpu::BindGroupLayout,
+-    upscale_pipeline: wgpu::RenderPipeline,
++    upscale_pipeline: nightshade_wgpu::backend::build::SceneRenderPipeline,
+     irradiance_sampler: wgpu::Sampler,
+     placeholder_cube: wgpu::TextureView,
+     hdr_format: wgpu::TextureFormat,
+@@ -397,7 +397,7 @@
+             .depth(build::depth_state(wgpu::TextureFormat::Depth32Float, true))
+             .vertex("vs_main")
+             .fragment("fs_main")
+-            .make();
++            .make_scene();
+ 
+         let tile_layout = build::bind_layout(
+             device,
+@@ -463,7 +463,7 @@
+             .depth(build::depth_state(wgpu::TextureFormat::Depth32Float, true))
+             .vertex("vs_main")
+             .fragment("fs_main")
+-            .make();
++            .make_scene();
+         Self {
+             pipeline,
+             shade_layout,
+diff --git a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+--- a/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
++++ b/crates/plugins/compose/nightshade-wgpu/src/renderer/wgpu/stagger.rs
+@@ -46,7 +46,7 @@
+ 
+ // Persist the last renderer checkpoint outside WASM, even if a browser process dies.
+ #[cfg(target_arch = "wasm32")]
+-#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function rendererCheckpoint(stage,message,memory) { window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage,message,wasmMemoryBytes:memory.buffer.byteLength}})); } export function compactMaterials() { const p=new URLSearchParams(location.search); const mode=p.get('materials'); return mode==='compact'||(mode!=='full'&&(/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent)||p.has('safe'))); }")]
++#[wasm_bindgen::prelude::wasm_bindgen(inline_js = "export function rendererCheckpoint(stage,message,memory) { window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage,message,wasmMemoryBytes:memory.buffer.byteLength}})); } export function compactMaterials() { const p=new URLSearchParams(location.search); const mode=p.get('materials'); return mode==='compact'||(mode!=='full'&&p.has('safe')); }")]
+ extern "C" {
+     #[wasm_bindgen::prelude::wasm_bindgen(js_name=compactMaterials)]
+     fn compact_materials() -> bool;

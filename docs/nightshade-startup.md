@@ -1,0 +1,84 @@
+# Nightshade stage startup
+
+Full-quality browser stage startup was measured on November 29, 2026 with
+Chrome 157.0.8103.79 and an NVIDIA GeForce RTX 4080 (ANGLE D3D11).
+
+| Navigation to completed music-stage frame | Original | Optimized |
+| --- | ---: | ---: |
+| Median | 6.271 s | 1.560 s |
+| Range | 3.664–8.317 s | 1.293–1.670 s |
+
+This is a **75.1% reduction**, saving 4.71 seconds at the median. Both builds
+explicitly selected `?materials=full`. All ten runs, including warm-ups,
+produced identical 640×360 frame hashes (`2376769b`, 123 distinct RGB colors).
+The final screenshots were inspected. [Raw measurements](nightshade-startup-results.json)
+include construction time, first completed frame time and created pipeline names.
+
+## Changes
+
+- Queue Rustel's existing grid, sky, atmosphere, bloom and SSAO settings before
+  constructing `ViewerRuntime`. Its constructor renders once, so applying the
+  settings afterward performed unwanted work before the music scene existed.
+- Optimize `naga` and `naga_oil` in Rustel's own dev and web profiles. Dependency
+  workspace profiles do not apply to this application workspace.
+- In WASM, create mesh, skinned-mesh, sky, fog-sky and SDF graphics pipelines on
+  first use. The recipe owns the same device, shader, layout, vertex attributes,
+  formats, depth state, entry points, raster state and sample count as before.
+  It creates and retains one pipeline, shared by clones. This stage uses six
+  of the 25 deferred graphics pipelines. Unused variants no longer delay it.
+
+Full materials are the default on desktop and mobile, with compact mode opt-in
+through `?materials=compact` or `?safe=1`; `?materials=full` overrides the safe
+setting. Image dimensions, skinning, transparency and effects remain available. A newly used pipeline variant may compile on its first use. Native
+pipeline creation remains eager. Native dev builds benefit from the compiler
+profile and initial-setting changes; no native speedup percentage is claimed.
+
+The first two changes alone measured 8.321 s versus 8.175 s in an earlier
+four-pair run (1.8%, overlapping ranges), so that result was not treated as a
+meaningful browser win. Deferring unused GPU pipeline creation supplied the
+large measured improvement. Renderer construction alone was not the bottleneck.
+
+## Method and limits
+
+Four alternating before/after page-load pairs followed one warm-up pair in a
+single headless Chrome process, with a fresh target for each load. A local HTTP
+server served each generated build. No builds or tests ran during sampling.
+The first observed loads were 10.238 s original and 1.893 s optimized; these
+single observations are not controlled cold-start statistics.
+
+The test imports the real Rustel WASM module, calls its exported shared Foxy
+renderer, supplies a fixed paused music snapshot, then renders and reads back
+its first frame into a canvas. It includes WASM initialization, embedded Fox
+asset import and real GPU work. It excludes audio/sample loading and GPUI shell
+startup. This is a desktop local-server result, not a mobile or network-speed
+claim. OS, browser and driver caches were not forcibly cleared.
+
+## Validation
+
+The native library suite passed 57 tests (four GPU tests ignored by default).
+The explicit stage GPU regression passed initial-setting, fox skin/animation,
+color/pixel, camera and pause checks. Its old animation assertion also failed
+on the untouched baseline: it expected motion while paused. The test now
+exercises playback before verifying the stable paused pose. Final WASM builds
+and native library/test type checks pass; existing unrelated warnings remain.
+
+`patches/nightshade-deferred-browser-pipelines.patch` maintains the vendored
+renderer changes. `scripts/prepare.py` removes/reapplies it with the existing
+Rustel extensions when preparing pinned dependencies.
+
+## Reproduce
+
+Build the original and optimized revisions with `python web/build.py --out DIR`.
+Wrap only generated benchmark copies, because this replaces their index.html:
+
+```text
+python scripts/prepare_stage_startup_benchmark.py BEFORE_DIR
+python scripts/prepare_stage_startup_benchmark.py AFTER_DIR
+node scripts/benchmark-nightshade-startup.mjs BEFORE_DIR AFTER_DIR 4 target/nightshade-startup-comparison full-both
+```
+
+The Node harness uses a separate headless Chrome profile and records readiness,
+GPU information, stages, screenshots and individual runs. Set `CHROME_BINARY`
+when Chrome is installed outside the default Windows location. Keep builds and
+other validation out of the timed sampling period. Normal app builds continue
+to use `python web/build.py` and its original app index.
