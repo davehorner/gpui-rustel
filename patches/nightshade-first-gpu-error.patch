@@ -1,0 +1,17 @@
+diff --git a/crates/gpui-nightshade-components/src/web_worker.rs b/crates/gpui-nightshade-components/src/web_worker.rs
+--- a/crates/gpui-nightshade-components/src/web_worker.rs
++++ b/crates/gpui-nightshade-components/src/web_worker.rs
+@@ -96,11 +96,11 @@
+                 let lost=Arc::new(std::sync::Mutex::new(None));
+                 let report_lost=lost.clone();
+                 host.renderer().device.set_device_lost_callback(move |reason,message| {
+-                    *report_lost.lock().unwrap()=Some(format!("Nightshade WebGPU device lost ({reason:?}): {message}. GPU failure recorded; gpu-check.html can test copy/readback without the scene."));
++                    report_lost.lock().unwrap().get_or_insert_with(||format!("Nightshade WebGPU device lost ({reason:?}): {message}. GPU failure recorded; gpu-check.html can test copy/readback without the scene."));
+                 });
+                 let report_error=lost.clone();
+                 host.renderer().device.on_uncaptured_error(Arc::new(move |error| {
+-                    *report_error.lock().unwrap()=Some(format!("Nightshade WebGPU error: {error}"));
++                    report_error.lock().unwrap().get_or_insert_with(||format!("Nightshade WebGPU error: {error}"));
+                 }));
+                 report_stage("starting","Waiting for Nightshade startup rendering to complete on the GPU");
+                 wait_for_gpu(&host.renderer().queue,&lost,"Nightshade startup GPU work").await?;

@@ -14,6 +14,14 @@ if (engine/'.git').exists():
         if subprocess.run(['git','apply','--reverse','--check',str(patch)],cwd=engine,capture_output=True).returncode==0:
             subprocess.run(['git','apply','--reverse',str(patch)],cwd=engine,check=True)
 subprocess.run([sys.executable,str(ROOT/'vendor/gpui-nightshade/scripts/prepare.py')],check=True)
+# This frontend patch belongs to the renderer repository, not its engine submodule.
+renderer=ROOT/'vendor/gpui-nightshade'
+frontend_patch=ROOT/'patches/nightshade-first-gpu-error.patch'
+if subprocess.run(['git','apply','--check',str(frontend_patch)],cwd=renderer,capture_output=True).returncode==0:
+    subprocess.run(['git','apply',str(frontend_patch)],cwd=renderer,check=True)
+else:
+    subprocess.run(['git','apply','--reverse','--check',str(frontend_patch)],cwd=renderer,check=True)
+
 for patch in patches:
     subprocess.run(['git','apply','--check',str(patch)],cwd=engine,check=True)
     subprocess.run(['git','apply',str(patch)],cwd=engine,check=True)

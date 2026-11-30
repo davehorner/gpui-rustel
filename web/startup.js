@@ -1,4 +1,7 @@
 // Startup UI stays outside WASM so a graphics failure cannot hide its diagnostics.
+const gpuDiagnosticsUrl=new URL('./gpu-errors.js',import.meta.url);
+gpuDiagnosticsUrl.search=new URL(import.meta.url).search;
+const {installGpuErrorDiagnostics}=await import(gpuDiagnosticsUrl.href);
 export function validateAdapter(adapter) {
   if (!adapter) throw Error('Chrome exposes WebGPU, but no GPU adapter is available.');
   if (!adapter.features.has('indirect-first-instance')) throw Error('This GPU does not offer indirect-first-instance, which the current Nightshade renderer requires.');
@@ -38,6 +41,7 @@ export function startup(boot,name,build) {
     phase,fail,
     appReady(){appReady=true;finish();},
     async check(){
+      installGpuErrorDiagnostics((message,detail)=>{state.gpuErrors??=[];state.gpuErrors.push(detail);fail(message);},record);
       if(params.has('diagnostics')||previous?.pending){
         waitingForUser=true;
         phase(previous?.pending?`Previous startup stopped at: ${previous.phase}`:'Diagnostics only. No GPU or WASM has been started. Copy diagnostics before starting.');details.open=true;start.hidden=false;

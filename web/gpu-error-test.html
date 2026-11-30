@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><title>GPU root-error regression</title><h1>GPU error capture test</h1><p>This intentionally creates an invalid pipeline. PASS verifies diagnostics, not full-scene compatibility.</p><p id="test-result">Running…</p><div id="boot"></div><canvas></canvas>
+<script type="module">
+import {startup} from './startup.js?v=__VIEWER_VERSION__';
+const diag=startup(document.querySelector('#boot'),'GPU diagnostic regression','test');
+await diag.check();const adapter=await navigator.gpu.requestAdapter();const device=await adapter.requestDevice({label:'Injected validation test'});
+const module=device.createShaderModule({code:'@vertex fn vs_main() -> @builtin(position) vec4f { return vec4f(0,0,0,1); }'});
+const pipeline=device.createRenderPipeline({label:'Injected Opaque Mesh Pipeline',layout:'auto',vertex:{module,entryPoint:'missing_diag_entry'},primitive:{topology:'triangle-list'}});
+const texture=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.RENDER_ATTACHMENT});
+const encoder=device.createCommandEncoder({label:'Injected RenderGraph Encoder'});const pass=encoder.beginRenderPass({colorAttachments:[{view:texture.createView(),loadOp:'clear',storeOp:'store'}]});
+pass.setPipeline(pipeline);pass.draw(3);pass.end();device.queue.submit([encoder.finish()]);
+let report;const deadline=performance.now()+10000;
+while(performance.now()<deadline){await new Promise(r=>setTimeout(r,20));report=JSON.parse(document.querySelector('details pre').textContent);if(report.gpuErrors?.length>=2)break;}
+if(!report.error?.includes('missing_diag_entry'))throw Error('Original pipeline error was lost: '+JSON.stringify(report));
+if(report.gpuErrors[0].recentPipelines.at(-1).label!=='Injected Opaque Mesh Pipeline')throw Error('Pipeline label missing');
+if(report.gpuErrors.length<2)throw Error('Cascading validation errors were not exercised');
+document.querySelector('#test-result').textContent='PASS: original pipeline error preserved across '+report.gpuErrors.length+' GPU errors';
+texture.destroy();device.destroy();
+window.dispatchEvent(new CustomEvent('nightshade-stage',{detail:{stage:'ready',message:'PASS: original real GPU validation error survived cascading invalid command buffers',gpuErrorCount:report.gpuErrors.length,firstError:report.error}}));
+</script>

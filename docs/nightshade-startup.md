@@ -82,3 +82,28 @@ GPU information, stages, screenshots and individual runs. Set `CHROME_BINARY`
 when Chrome is installed outside the default Windows location. Keep builds and
 other validation out of the timed sampling period. Normal app builds continue
 to use `python web/build.py` and its original app index.
+
+
+## Mobile GPU failure diagnostics
+
+An Adreno 6xx/Chrome Android report reached the first opaque mesh draw and then
+reported an invalid RenderGraph command buffer. That submission error did not
+identify the original pipeline or shader failure. Desktop startup measurements
+do not establish compatibility on that mobile GPU.
+
+The frontend now captures WebGPU `uncapturederror` events before the Rust error
+callback and preserves the first error across later submission failures. Copied
+diagnostics include `gpuErrors` with device labels, recent pipeline descriptors,
+and shader compilation messages when the browser exposes them. The Rust worker
+also retains its first GPU error instead of overwriting it. The helper module
+is versioned with the application build to avoid stale diagnostic code.
+
+`gpu-error-test.html` deliberately creates an invalid pipeline and submits an
+invalid command buffer. PASS means the original missing-entry-point validation
+error survived the cascade; it does not mean full scene shaders are compatible.
+The test passed in real desktop Chrome with three successive GPU errors, and
+Node regression coverage checks shader messages and persisted/copied reports.
+
+This diagnostics update does not change full/compact selection, shader content,
+GPU limits or deferred pipeline behavior. The Adreno rendering failure remains
+unverified until its original GPU error can be captured on the affected device.

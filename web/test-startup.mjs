@@ -22,3 +22,28 @@ const retryBoot=new Element(),retry=startup(retryBoot,'retry','one');let started
 assert.match(retryBoot.children[0].textContent,/Previous startup stopped at: Compiling WASM/);
 retryBoot.children[1].children[0].onclick();await pending;assert.equal(started,true);assert.equal(adapterRequests,1);
 console.log('PASS: adapter checks, first-frame startup gating, visible GPU failures, crash-recovery diagnostics');
+
+// Preserve the browser's pipeline failure when later submissions also fail.
+globalThis.GPUDevice=class extends EventTarget {
+  createRenderPipeline(descriptor){return {label:descriptor.label};}
+};
+globalThis.GPUAdapter=class {async requestDevice(){return new GPUDevice();}};
+globalThis.window=new EventTarget();
+const gpuBoot=new Element(),gpuStartup=startup(gpuBoot,'gpu-root','one');await gpuStartup.check();
+const gpu=await new GPUAdapter().requestDevice({label:'Nightshade test device'});
+const module={getCompilationInfo:async()=>({messages:[{type:'error',message:'test shader compilation failure',lineNum:17,linePos:4}]})};
+assert.equal(gpu.createRenderPipeline({label:'Opaque Mesh Pipeline',vertex:{module,entryPoint:'vs_main'},fragment:{module,entryPoint:'fs_main',targets:[{format:'bgra8unorm'}]},depthStencil:{format:'depth32float'}}).label,'Opaque Mesh Pipeline');
+class GPUValidationError extends Error {}
+for(const message of ['Opaque Mesh Pipeline shader compilation failed','Invalid CommandBuffer RenderGraph Encoder']) {
+  const event=new Event('uncapturederror');event.error=new GPUValidationError(message);gpu.dispatchEvent(event);
+}
+await new Promise(resolve=>setImmediate(resolve));
+const gpuReport=JSON.parse(gpuBoot.children[2].children[1].textContent);
+assert.match(gpuReport.error,/Opaque Mesh Pipeline shader compilation failed/);
+assert.equal(gpuReport.gpuErrors.length,2);
+assert.equal(gpuReport.gpuErrors[0].recentPipelines[0].label,'Opaque Mesh Pipeline');
+assert.equal(gpuReport.gpuErrors[0].deviceLabel,'Nightshade test device');
+assert.ok(gpuReport.lines.some(line=>line.includes('test shader compilation failure')));
+assert.match(JSON.parse(data.get('gpu-root-startup')).error,/Opaque Mesh Pipeline shader compilation failed/);
+assert.equal(gpuBoot.hidden,false);
+console.log('PASS: original GPU error, labelled pipeline context, shader messages and persisted first error survive cascading submission failures');

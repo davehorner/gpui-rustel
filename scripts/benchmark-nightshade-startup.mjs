@@ -9,6 +9,7 @@ const [before, after = before, count = '4', output = 'target/wasm-startup-result
 if (!before) throw Error('Usage: node scripts/benchmark-web-startup.mjs BEFORE_DIR AFTER_DIR [PAIRS] [OUTPUT_DIR]');
 const roots = {before: resolve(before), after: resolve(after)};
 const queries={before:['full-before','full-both'].includes(mode)?'?materials=full':process.env.BEFORE_QUERY||'',after:mode==='full-both'?'?materials=full':mode==='compact-after'?'?materials=compact':process.env.AFTER_QUERY||''};
+if(mode==='gpu-error-regression')queries.before=queries.after='gpu-error-test.html';
 const out = resolve(output); await mkdir(out, {recursive:true});
 const server = createServer(async (request, response) => {
   try {
