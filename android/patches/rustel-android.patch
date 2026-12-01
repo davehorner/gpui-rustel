@@ -180,3 +180,16 @@ diff --git a/crates/studio/src/scenes.rs b/crates/studio/src/scenes.rs
              return None;
          }
          let mut set = Self::empty(PathBuf::from("browser"));
+diff --git a/crates/audio/src/device.rs b/crates/audio/src/device.rs
+--- a/crates/audio/src/device.rs
++++ b/crates/audio/src/device.rs
+@@ -57,7 +57,8 @@
+ #[global_allocator]
+ static DEVICE_TEST_ALLOCATOR: tripwire::TripwireAlloc = tripwire::TripwireAlloc;
+ 
+-const LIVE_RING_CAPACITY: usize = 8192;
++// Mobile producers schedule short windows; avoid an 8192-slot ring per deck.
++const LIVE_RING_CAPACITY: usize = if cfg!(target_os = "android") { 1024 } else { 8192 };
+ // Four windows leave enough distance that a producer-side snapshot can be
+ // descheduled briefly without the callback overwriting every slot it reads.
+ // A slot carries its lap and sample in one AtomicU64, so readers never observe

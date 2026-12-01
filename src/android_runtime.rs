@@ -185,7 +185,7 @@ fn run(
             .map_err(|e| e.to_string())?;
     device.set_analysis_enabled(true);
     log::info!("Android score output memory: {:?}", device.memory());
-    crate::android::report_memory("score output prepared");
+    crate::android::report_audio_memory("score output prepared", &device);
     let stream = match format {
         cpal::SampleFormat::F32 => {
             output::<f32>(&hardware, stream_config, renderer, shared.clone())

@@ -241,3 +241,22 @@ Foreground DJ stop/recovery investigation (Moto G 5G, 2026-11-30):
 - After relaunch and renderer startup, the physical Stage Restart button also
   restarted the stopped DJ set: active clock cycle 0.738, output peak 0.00621.
   Playback was stopped through MCP after verification.
+
+
+Native memory follow-up (same phone, 2026-11-30):
+
+- Android now uses 1,024 audio-event slots per output instead of 8,192. Each
+  compact queued event is 4,952 bytes on ARM64: two DJ decks reserve 9.67 MiB
+  instead of 77.38 MiB, saving 67.70 MiB without lowering polyphony.
+- Bionic's immediate free-page decay is enabled; unused pages are purged on the
+  bridge worker after retiring an output. The optional Scudo large-allocation
+  cache setting returned unsupported on this phone; immediate decay succeeded.
+- Three 20-bar sets and two physical runtime replacements completed without an
+  OS kill. End-of-set allocated native heap was 253.1, 252.4 and 251.6 MiB;
+  after runtime replacements it returned to about 176.5–177.0 MiB.
+- The full seven-salsa set then completed at all seven source tempos, with six
+  crossfades. The process survived all memory samples. This remains finite
+  hardware coverage: Android can still kill the process under external pressure.
+- Bounded `files/android-memory.log` diagnostics record ring depth/refusals and
+  process RSS off the audio callback, so future pressure can be distinguished
+  from an audio-device failure. No renderer/material quality mode was changed.

@@ -586,7 +586,15 @@ fn deck_worker(
     let mut analysis = [0.; rustel_audio::LIVE_ANALYSIS_WINDOW_SAMPLES];
     let mut sequence = 0;
     let mut visual_mask=0u64;
+    #[cfg(target_os = "android")]
+    let mut last_memory = std::time::Instant::now() - Duration::from_secs(5);
     while !shared.closed.load(Ordering::Acquire) {
+        #[cfg(target_os = "android")]
+        if last_memory.elapsed() >= Duration::from_secs(5) {
+            crate::android::report_audio_memory(&format!("DJ deck {deck}"), &device);
+            last_memory = std::time::Instant::now();
+        }
+
         for action in rx.try_iter().take(8) {
             let now = device.clock_seconds();
             let (request, result) = match action {

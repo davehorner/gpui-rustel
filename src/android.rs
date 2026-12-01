@@ -14,11 +14,44 @@ pub fn set_foreground(value: bool) {
 pub(crate) fn foreground() -> bool {
     FOREGROUND.load(Ordering::Acquire)
 }
+// Bionic mallopt is available from API 26 (our minimum is 29). Unsupported
+// options return zero on older devices; neither option touches live allocations.
+unsafe extern "C" { fn mallopt(option: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int; }
+fn configure_memory() {
+    // API 27: promptly release free pages. API 31: do not retain large freed
+    // allocations in Scudo's secondary cache across renderer/audio replacement.
+    let (decay, cache) = unsafe { (mallopt(-100, 0), mallopt(-200, 0)) };
+    memory_log(&format!("Android allocator: immediate_decay={decay}; uncached_large_allocations={cache}"));
+}
+pub(crate) fn release_unused_memory(label: &str) {
+    // API 28 M_PURGE, called on the bridge worker after the old device closes,
+    // never from the real-time audio callback.
+    unsafe { mallopt(-101, 0); }
+    report_memory(label);
+}
 pub(crate) fn report_memory(label: &str) {
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
         let usage = status.lines().filter(|line| line.starts_with("VmRSS:") || line.starts_with("VmSize:") || line.starts_with("RssAnon:")).collect::<Vec<_>>().join("; ");
-        log::info!("Android memory {label}: {usage}");
+        let message = format!("Android memory {label}: {usage}");
+        memory_log(&message);
     }
+}
+fn memory_log(message: &str) {
+    use std::io::Write;
+    log::info!("{message}");
+    let path = "android-memory.log";
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 1024 * 1024) {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{message}");
+    }
+}
+pub(crate) fn report_audio_memory(label: &str, device: &rustel_audio::LiveScalarDevice) {
+    let report = device.report();
+    let slot = std::mem::size_of::<rustel_audio::QueuedAudioEvent<rustel_audio::CompactKabelControls>>();
+    memory_log(&format!("Audio {label}: memory={:?}; ring_slot_bytes={slot}; ring_capacity={}; ring_peak={}; ring_refusals={}", device.memory(), report.ring_capacity, report.ring_peak_depth, report.ring_refusals));
+    report_memory(label);
 }
 pub(crate) fn demos() -> std::path::PathBuf {
     std::env::current_dir()
@@ -46,6 +79,7 @@ impl Render for AndroidRoot {
 }
 
 pub fn open(cx: &mut App, safe_area: fn() -> [f32; 4]) -> Result<(), Box<dyn std::error::Error>> {
+    configure_memory();
     gpui_kit::init(cx);
     gpui_kit::component::Theme::change(gpui_kit::component::ThemeMode::Dark, None, cx);
     gpui_kit::component::Theme::update(cx, |theme| {

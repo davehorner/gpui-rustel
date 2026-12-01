@@ -142,7 +142,10 @@ impl Bridge {
                         drop(decks.take());
                         direct_apply = None;
                         #[cfg(target_os = "android")]
-                        drop(hosted.take());
+                        {
+                            drop(hosted.take());
+                            crate::android::release_unused_memory("runtime retired");
+                        }
                         if hosted.is_none() { hosted=OwnedRuntime::spawn(config.clone()).ok(); }
                         let result = hosted.as_ref().ok_or_else(||"Runtime restart failed".to_owned()).and_then(|h|h.restart());
                         let mut state = state.lock().unwrap();
@@ -163,6 +166,8 @@ impl Bridge {
                         let result = if (command.studio_direct && decks.is_some()) || reopen {
                             drop(decks.take());
                             drop(hosted.take());
+                            #[cfg(target_os = "android")]
+                            crate::android::release_unused_memory("studio output retired");
                             {let mut state=state.lock().unwrap();state.sessions.clear();state.audio.clear();state.dj_stage=None;}
                             match OwnedRuntime::spawn(config.clone()) {
                                 Ok(runtime)=>{hosted=Some(runtime);direct_apply=Some(command);Ok(())},
@@ -173,6 +178,8 @@ impl Bridge {
                             if let Some(decks)=&decks { decks.send(command) } else {
                                 // Retire the old stream before opening the shared A/B output.
                                 drop(hosted.take());
+                                #[cfg(target_os = "android")]
+                                crate::android::release_unused_memory("output retired for DJ");
                                 state.lock().unwrap().sessions.clear();
                                 match crate::dj_runtime::Host::spawn(plan,command.request.clone()) {
                                     Ok(host)=>{decks=Some(host);Ok(())}, Err(e)=>Err(e),
