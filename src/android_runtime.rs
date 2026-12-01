@@ -9,7 +9,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        mpsc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -21,6 +21,7 @@ enum Request {
 struct Shared {
     closed: AtomicBool,
     paused: AtomicBool,
+    fault: Mutex<Option<String>>,
 }
 pub struct Hosted {
     requests: mpsc::SyncSender<Request>,
@@ -49,6 +50,7 @@ impl Hosted {
         let shared = Arc::new(Shared {
             closed: AtomicBool::new(false),
             paused: AtomicBool::new(true),
+            fault: Mutex::new(None),
         });
         let (requests, rx) = mpsc::sync_channel(64);
         let (out, events) = mpsc::channel();
@@ -68,6 +70,9 @@ impl Hosted {
             thread: Some(thread),
             validator,
         })
+    }
+    pub fn is_healthy(&self) -> bool {
+        self.shared.fault.lock().unwrap().is_none() && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
     pub fn send(&self, command: Command) -> Result<(), String> {
         self.requests
@@ -119,6 +124,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String> {
     let channels = config.channels as usize;
+    let failure = shared.clone();
     let mut stereo = [0f32; 512];
     device
         .build_output_stream(
@@ -143,7 +149,17 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                     }
                 }
             },
-            move |error| eprintln!("Android audio output: {error}"),
+            move |error| {
+                // CPAL reports recoverable AAudio xruns here; the stream remains open.
+                if error.kind() == cpal::ErrorKind::Xrun {
+                    log::warn!("Audio buffer underrun/overrun; continuing playback");
+                    return;
+                }
+                let message = format!("Android audio output: {error}. Restart audio to reconnect.");
+                log::error!("{message}");
+                *failure.fault.lock().unwrap() = Some(message);
+                failure.paused.store(true, Ordering::Release);
+            },
             None,
         )
         .map_err(|e| e.to_string())
@@ -200,6 +216,8 @@ fn run(
     let mut sequence = 0;
     let mut last_end = 0;
     let mut start_after_prefill = false;
+    let mut clock_progress = Instant::now();
+    let mut last_clock = device.clock_seconds();
     stream.play().map_err(|e| e.to_string())?;
     publish(
         &mut session,
@@ -211,6 +229,20 @@ fn run(
         &out,
     )?;
     while !shared.closed.load(Ordering::Acquire) {
+        let now = device.clock_seconds();
+        if now != last_clock || shared.paused.load(Ordering::Acquire) || !crate::android::foreground() {
+            last_clock = now;
+            clock_progress = Instant::now();
+        } else if clock_progress.elapsed() > Duration::from_secs(3) {
+            let message = "Android audio callbacks stopped for 3 seconds. Restart audio to reconnect.".to_owned();
+            log::error!("{message}");
+            *shared.fault.lock().unwrap() = Some(message);
+            shared.paused.store(true, Ordering::Release);
+        }
+        if let Some(error) = shared.fault.lock().unwrap().clone() {
+            start_after_prefill = false;
+            adapter.snapshot.file_error = Some(error);
+        }
         for request in rx.try_iter().take(32) {
             let request_id = match &request {
                 Request::Control(c) => Some(c.request.clone()),

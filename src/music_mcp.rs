@@ -159,7 +159,7 @@ pub fn extension(
             }
             if name == "get_music_state" {
                 return Ok(
-                    json!({"output_peak":s.output_peak,"sessions":state.sessions.keys().collect::<Vec<_>>(),"session":s.session,"generation":s.generation,"cycle":s.display_cycle(snapshot.at.elapsed().as_secs_f64()),"tempo":s.tempo,"transport":s.transport,"demo":s.demo,"demos":s.demos,"lanes":s.lanes,"capabilities":state.capabilities.get(&session),"status":state.status,"message":state.feedback,"fresh":snapshot.at.elapsed()<Duration::from_secs(3)}),
+                    json!({"error":s.file_error,"output_peak":s.output_peak,"sessions":state.sessions.keys().collect::<Vec<_>>(),"session":s.session,"generation":s.generation,"cycle":s.display_cycle(snapshot.at.elapsed().as_secs_f64()),"tempo":s.tempo,"transport":s.transport,"demo":s.demo,"demos":s.demos,"lanes":s.lanes,"capabilities":state.capabilities.get(&session),"status":state.status,"message":state.feedback,"fresh":snapshot.at.elapsed()<Duration::from_secs(3)}),
                 );
             }
             if args["generation"].as_u64() != Some(s.generation)

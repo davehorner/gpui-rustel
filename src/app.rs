@@ -648,7 +648,15 @@ impl MusicApp {
             })
             .disabled(!ready)
             .on_click(cx.listener(move |app, _, _, cx| {
-                app.send(|c| c.transport = Some(action.clone()), cx)
+                if app.dj_clock().is_some() {
+                    match &action {
+                        TransportCommand::Play => app.dj_start(cx),
+                        TransportCommand::Stop => app.dj_stop(cx),
+                        _ => app.send(|c| c.transport = Some(action.clone()), cx),
+                    }
+                } else {
+                    app.send(|c| c.transport = Some(action.clone()), cx)
+                }
             }))
     }
     pub(crate) fn new(

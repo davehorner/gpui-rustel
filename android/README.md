@@ -219,3 +219,25 @@ uncontrolled driver/OS caches, not a controlled browser comparison.
 **This prototype does not yet demonstrate a startup speedup.** It still eagerly
 initializes many unused viewer pipelines. Full advanced material effects beyond
 this Fox scene have not been validated on Android.
+
+
+Foreground DJ stop/recovery investigation (Moto G 5G, 2026-11-30):
+
+- Reproduced a three-track DJ set stopping at cycle 14.42: CPAL reported
+  `ErrorKind::Xrun` (buffer underrun/overrun). The error callback incorrectly
+  stopped the entire set even though AAudio kept the stream open. Recoverable
+  xruns now log a warning and continue playback; this does not eliminate glitches.
+- The same 20-bar queue completed both transitions and stopped normally at
+  cycle 20.01 after the fix. This is a short reproduction test, not a soak test.
+- Actual stream failures remain in snapshot `file_error` and MCP music `error`.
+  A three-second foreground callback watchdog also reports stalled outputs.
+  DJ Start recreates unhealthy output hosts; Android Restart runtime recreates
+  the audio device/worker instead of restarting only the existing score.
+- The physical Stage Restart runtime button opened a fresh `android-score-2`
+  session with advancing playback and nonzero audio output after DJ stopped.
+- The subsequent final-build restart-button test lost its process during early
+  DJ startup. Android exit-info confirmed LOW_MEMORY, foreground importance 100,
+  RSS 289 MB. This remains unresolved; the underrun fix does not address OS kills.
+- After relaunch and renderer startup, the physical Stage Restart button also
+  restarted the stopped DJ set: active clock cycle 0.738, output peak 0.00621.
+  Playback was stopped through MCP after verification.

@@ -7,7 +7,7 @@ use rustel_ui_adapter::{Adapter, Output};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
-    mpsc,
+    mpsc, Mutex,
 };
 use std::time::Duration;
 
@@ -99,6 +99,7 @@ struct Shared {
     closed: AtomicBool,
     ready: [AtomicBool; 2],
     failed: AtomicBool,
+    fault: Mutex<Option<String>>,
     windows: [(AtomicU64, AtomicU64); 2],
 }
 impl Shared {
@@ -130,6 +131,7 @@ impl Host {
             closed: AtomicBool::new(false),
             ready: [AtomicBool::new(false), AtomicBool::new(false)],
             failed: AtomicBool::new(false),
+            fault: Mutex::new(None),
             windows: std::array::from_fn(|_| {
                 (AtomicU64::new(f64::INFINITY.to_bits()), AtomicU64::new(0))
             }),
@@ -156,6 +158,9 @@ impl Host {
             shared,
             thread: Some(thread),
         })
+    }
+    pub fn is_healthy(&self) -> bool {
+        !self.shared.failed.load(Ordering::Acquire) && self.thread.as_ref().is_some_and(|t| !t.is_finished())
     }
     pub fn send(&self, c: Command) -> Result<(), String> {
         self.tx
@@ -217,8 +222,12 @@ fn run(
                     if let Err(e) =
                         deck_worker(deck, id, endpoint, rx, out.clone(), state.clone(), rate)
                     {
+                        let message = format!("Deck {}: {e}", deck + 1);
+                        log::error!("{message}");
+                        *state.fault.lock().unwrap() = Some(message.clone());
                         state.failed.store(true, Ordering::Release);
-                        let _ = out.send(Output::Status(format!("Deck {}: {e}", deck + 1)));
+                        state.stopped.store(true, Ordering::Release);
+                        let _ = out.send(Output::Status(message));
                     }
                 })
                 .map_err(|e| e.to_string())?,
@@ -245,7 +254,23 @@ fn run(
         let mut mix_end=0;
         let mut mix_sequence=0;
         let mut last_mix=std::time::Instant::now();
+        let mut last_frames = shared.frames.load(Ordering::Acquire);
+        let mut progress = std::time::Instant::now();
         while !shared.closed.load(Ordering::Acquire) {
+            let frames = shared.frames.load(Ordering::Acquire);
+            let foreground = {
+                #[cfg(target_os = "android")] { crate::android::foreground() }
+                #[cfg(not(target_os = "android"))] { true }
+            };
+            if frames != last_frames || shared.stopped.load(Ordering::Acquire) || !foreground {
+                last_frames = frames; progress = std::time::Instant::now();
+            } else if progress.elapsed() > Duration::from_secs(3) {
+                let message = "DJ audio callbacks stopped for 3 seconds. Start again to reconnect.".to_owned();
+                log::error!("{message}");
+                *shared.fault.lock().unwrap() = Some(message);
+                shared.failed.store(true, Ordering::Release);
+                shared.stopped.store(true, Ordering::Release);
+            }
             let cycle = shared.cycle(rate);
             let current = set
                 .songs
@@ -281,7 +306,7 @@ fn run(
             }
             if initial_request.is_some() {
                 if shared.failed.load(Ordering::Acquire) {
-                    return Err("A deck failed to load; see runtime messages".into());
+                    return Err(shared.fault.lock().unwrap().clone().unwrap_or_else(|| "A deck failed to load; see runtime messages".into()));
                 }
                 let ready = shared.ready[0].load(Ordering::Acquire)
                     && (set.songs.len() == 1 || shared.ready[1].load(Ordering::Acquire));
@@ -396,6 +421,7 @@ fn run(
                     }));
                 }
             }
+            clock.file_error = shared.fault.lock().unwrap().clone();
             clock.output_peak = Some(f32::from_bits(shared.peak.swap(0, Ordering::AcqRel)));
             clock.cycle = shared.cycle(rate);
             clock.transport.as_mut().unwrap().paused = shared.stopped.load(Ordering::Acquire);
@@ -504,7 +530,15 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                 }
             },
             move |e| {
-                eprintln!("DJ audio output: {e}");
+                // CPAL reports recoverable AAudio xruns here; the stream remains open.
+                if e.kind() == cpal::ErrorKind::Xrun {
+                    log::warn!("Audio buffer underrun/overrun; continuing playback");
+                    return;
+                }
+                let message = format!("DJ audio output: {e}. Start again to reconnect.");
+                log::error!("{message}");
+                *failure.fault.lock().unwrap() = Some(message);
+                failure.failed.store(true, Ordering::Release);
                 failure.stopped.store(true, Ordering::Release);
             },
             None,
@@ -640,11 +674,12 @@ fn deck_worker(
                         .unwrap_or_else(|| "Deck score installed; other deck unchanged".into()),
                 }));
             } else if let Err(e) = result {
+                let message = format!("Deck {} load failed: {e}", deck + 1);
+                log::error!("{message}");
+                *shared.fault.lock().unwrap() = Some(message.clone());
                 shared.failed.store(true, Ordering::Release);
-                let _ = out.send(Output::Status(format!(
-                    "Deck {} load failed: {e}",
-                    deck + 1
-                )));
+                shared.stopped.store(true, Ordering::Release);
+                let _ = out.send(Output::Status(message));
             }
             publish(
                 &mut session,

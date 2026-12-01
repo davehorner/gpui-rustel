@@ -55,7 +55,7 @@ impl Default for Workspace {
     }
 }
 impl MusicApp {
-    fn dj_clock(&self) -> Option<std::sync::Arc<music_link::Snapshot>> {
+    pub(super) fn dj_clock(&self) -> Option<std::sync::Arc<music_link::Snapshot>> {
         self.bridge
             .shared
             .lock()
@@ -636,7 +636,7 @@ impl MusicApp {
             }))
             .into_any_element()
     }
-    fn dj_start(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dj_start(&mut self, cx: &mut Context<Self>) {
         if self.dj.active || self.dj.install.is_some() || self.dj.refresh.is_some() {
             return;
         }
@@ -702,7 +702,7 @@ impl MusicApp {
         }
         cx.notify();
     }
-    fn dj_stop(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dj_stop(&mut self, cx: &mut Context<Self>) {
         if self.dj.install.is_some() {
             return;
         }
@@ -889,7 +889,7 @@ impl MusicApp {
             self.dj.mix = None;
             self.dj.cue = None;
             self.dj.status =
-                "DJ playback stopped by the runtime. Edit the queue or Start again.".into();
+                s.file_error.clone().unwrap_or_else(|| "DJ playback stopped by the runtime. Edit the queue or Start again.".into());
             let mut c = command();
             c.dj_mix = Some([1., 1.]);
             self.bridge.send(s, c);

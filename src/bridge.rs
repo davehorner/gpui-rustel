@@ -140,6 +140,9 @@ impl Bridge {
                     }
                     for () in restarts.try_iter() {
                         drop(decks.take());
+                        direct_apply = None;
+                        #[cfg(target_os = "android")]
+                        drop(hosted.take());
                         if hosted.is_none() { hosted=OwnedRuntime::spawn(config.clone()).ok(); }
                         let result = hosted.as_ref().ok_or_else(||"Runtime restart failed".to_owned()).and_then(|h|h.restart());
                         let mut state = state.lock().unwrap();
@@ -151,14 +154,22 @@ impl Bridge {
                     }
                     for command in receiver.try_iter().take(64) {
                         let request = command.request.clone();
-                        let result = if command.studio_direct && decks.is_some() {
+                        let reopen = {
+                            #[cfg(target_os = "android")]
+                            { decks.is_none() && hosted.as_ref().is_none_or(|h| !h.is_healthy()) && command.deck_plan.is_none() }
+                            #[cfg(not(target_os = "android"))]
+                            { false }
+                        };
+                        let result = if (command.studio_direct && decks.is_some()) || reopen {
                             drop(decks.take());
+                            drop(hosted.take());
                             {let mut state=state.lock().unwrap();state.sessions.clear();state.audio.clear();state.dj_stage=None;}
                             match OwnedRuntime::spawn(config.clone()) {
                                 Ok(runtime)=>{hosted=Some(runtime);direct_apply=Some(command);Ok(())},
                                 Err(error)=>Err(error.to_string()),
                             }
                         } else if let Some(plan)=command.deck_plan.clone() {
+                            if decks.as_ref().is_some_and(|h| !h.is_healthy()) { drop(decks.take()); }
                             if let Some(decks)=&decks { decks.send(command) } else {
                                 // Retire the old stream before opening the shared A/B output.
                                 drop(hosted.take());
@@ -208,7 +219,9 @@ impl Bridge {
                                         state.capabilities.insert(id, capabilities);
                                     }
                                 }
-                                state.status =
+                                state.status = if let Some(error) = state.sessions.values().find_map(|s| s.value.file_error.clone()) {
+                                    error
+                                } else {
                                     if state.sessions.values().any(|s| {
                                         s.value.transport.as_ref().is_some_and(|t| t.paused)
                                     }) {
@@ -216,7 +229,8 @@ impl Bridge {
                                     } else {
                                         "Hosted upstream Rustel · live"
                                     }
-                                    .into();
+                                    .into()
+                                };
                             }
                             Output::Audio(a) => state.receive_audio(a),
                             Output::Response(r) => {
