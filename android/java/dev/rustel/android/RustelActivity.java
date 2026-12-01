@@ -3,6 +3,34 @@ package dev.rustel.android;
 import dev.gpui.mobile.GpuiInputActivity;
 
 public final class RustelActivity extends GpuiInputActivity {
+    private final android.os.Handler playbackHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private boolean playbackRequested;
+    private final Runnable playbackPoll = new Runnable() {
+        @Override public void run() {
+            syncPlaybackService();
+            playbackHandler.postDelayed(this, 100);
+        }
+    };
+    private void syncPlaybackService() {
+        if (PlaybackService.nativePlaybackWanted()) {
+            if (!playbackRequested) {
+                playbackRequested = true;
+                if (!PlaybackService.running) {
+                    try { startForegroundService(new android.content.Intent(this, PlaybackService.class)); }
+                    catch (RuntimeException error) {
+                        playbackRequested = false;
+                        PlaybackService.nativeAudioFocus(-2);
+                        PlaybackService.nativeStopPlayback();
+                        android.util.Log.e("RustelAndroid", "Start media playback service", error);
+                    }
+                }
+            }
+        } else {
+            if (playbackRequested || PlaybackService.running)
+                stopService(new android.content.Intent(this, PlaybackService.class));
+            playbackRequested = false;
+        }
+    }
     @Override protected void onCreate(android.os.Bundle state) {
         android.util.Log.i("RustelAndroid", "activity_onCreate");
         try {
@@ -12,6 +40,7 @@ public final class RustelActivity extends GpuiInputActivity {
             throw new IllegalStateException("Set private Rustel configuration directory", error);
         }
         super.onCreate(state);
+        playbackHandler.post(playbackPoll);
         android.view.View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -33,8 +62,13 @@ public final class RustelActivity extends GpuiInputActivity {
         nativeForeground(true);
     }
     @Override protected void onPause() {
+        syncPlaybackService();
         nativeForeground(false);
         super.onPause();
+    }
+    @Override protected void onDestroy() {
+        playbackHandler.removeCallbacks(playbackPoll);
+        super.onDestroy();
     }
     private static native void nativeForeground(boolean foreground);
     private void updateNativeInsets(int top, int bottom, int left, int right) {

@@ -71,3 +71,18 @@ pub extern "system" fn Java_dev_rustel_android_RustelActivity_nativeForeground(
     FOREGROUND.store(foreground != 0, Ordering::Release);
     gpui_rustel_app::android::set_foreground(foreground != 0);
 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rustel_android_PlaybackService_nativePlaybackWanted(
+    _: *mut std::ffi::c_void, _: *mut std::ffi::c_void,
+) -> u8 { gpui_rustel_app::android::playback_wanted() as u8 }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rustel_android_PlaybackService_nativeAudioFocus(
+    _: *mut std::ffi::c_void, _: *mut std::ffi::c_void, state: i32,
+) { gpui_rustel_app::android::set_audio_focus(state); }
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_rustel_android_PlaybackService_nativeStopPlayback(
+    _: *mut std::ffi::c_void, _: *mut std::ffi::c_void,
+) { gpui_rustel_app::android::request_audio_stop(); }

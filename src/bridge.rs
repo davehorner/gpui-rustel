@@ -131,12 +131,28 @@ impl Bridge {
                 let mut hosted = Some(hosted);
                 let mut decks: Option<crate::dj_runtime::Host> = None;
                 let mut direct_apply: Option<Command> = None;
+                #[cfg(target_os = "android")]
+                let mut preparing_audio = false;
                 loop {
                     if !matches!(
                         stopped.try_recv(),
                         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
                     ) {
                         break;
+                    }
+                    #[cfg(target_os="android")]
+                    if crate::android::take_audio_stop() {
+                        preparing_audio = false;
+                        let target={let state=state.lock().unwrap();state.sessions.values()
+                            .find(|s|s.value.session.starts_with("dj-clock-") || s.value.session.starts_with("android-score-"))
+                            .map(|s|s.value.clone())};
+                        if let Some(snapshot)=target {
+                            let mut stop=command();stop.request="android-media-stop".into();
+                            stop.session=snapshot.session.clone();stop.generation=snapshot.generation;
+                            stop.transport=Some(music_link::TransportCommand::Stop);
+                            if let Some(decks)=&decks {let _=decks.send(stop);}
+                            else if let Some(hosted)=&hosted {let _=hosted.send(stop);}
+                        }
                     }
                     for () in restarts.try_iter() {
                         drop(decks.take());
@@ -157,6 +173,22 @@ impl Bridge {
                     }
                     for command in receiver.try_iter().take(64) {
                         let request = command.request.clone();
+                        #[cfg(target_os = "android")]
+                        let starting_audio = (command.deck_plan.is_some() || command.source_update.is_some()
+                            || command.source_refresh.is_some() || command.demo.is_some()
+                            || matches!(command.transport.as_ref(), Some(music_link::TransportCommand::Play)))
+                            && !crate::android::playback_wanted();
+                        #[cfg(target_os = "android")]
+                        if starting_audio {
+                            // Protect expensive deck/score preparation too, before
+                            // the first playing snapshot reaches the Activity.
+                            crate::android::set_playback_active(true);
+                            preparing_audio = true;
+                        }
+                        #[cfg(target_os = "android")]
+                        if matches!(command.transport.as_ref(), Some(music_link::TransportCommand::Stop | music_link::TransportCommand::Pause)) {
+                            preparing_audio = false;
+                        }
                         let reopen = {
                             #[cfg(target_os = "android")]
                             { decks.is_none() && hosted.as_ref().is_none_or(|h| !h.is_healthy()) && command.deck_plan.is_none() }
@@ -189,6 +221,8 @@ impl Bridge {
                             hosted.as_ref().ok_or_else(||"Runtime unavailable; restart audio".to_owned()).and_then(|h|h.send(command))
                         };
                         if let Err(error) = result {
+                            #[cfg(target_os = "android")]
+                            if starting_audio { preparing_audio = false; crate::android::set_playback_active(false); }
                             let mut state = state.lock().unwrap();
                             state.pending.remove(&request);
                             state.reply(&Response {
@@ -204,7 +238,14 @@ impl Bridge {
                         use rustel_ui_adapter::Output;
                         let mut state = state.lock().unwrap();
                         match event {
-                            Output::Snapshot(s) => {
+                            Output::Snapshot(mut s) => {
+                                #[cfg(target_os="android")]
+                                if s.session.starts_with("dj-clock-") || s.session.starts_with("android-score-") {
+                                    let playing = s.transport.as_ref().is_some_and(|t|!t.paused);
+                                    if playing || s.file_error.is_some() { preparing_audio = false; }
+                                    if !preparing_audio { crate::android::set_playback_active(playing); }
+                                    if s.file_error.is_none() {s.file_error=crate::android::audio_error();}
+                                }
                                 if let Some(mut apply)=direct_apply.take() {
                                     apply.session=s.session.clone();apply.generation=s.generation;apply.studio_direct=false;
                                     if let Some(runtime)=&hosted {
@@ -251,6 +292,11 @@ impl Bridge {
                                 }
                             }
                             Output::Status(message) => {
+                                #[cfg(target_os="android")]
+                                if message.starts_with("Android runtime:") || message.starts_with("Android scheduling:") || message.starts_with("DJ output failed:") || message.starts_with("Rustel stopped") {
+                                    preparing_audio = false;
+                                    crate::android::set_playback_active(false);
+                                }
                                 state.log(message.clone());
                                 if message.starts_with("Rustel stopped") {
                                     state.sessions.clear();
@@ -266,6 +312,8 @@ impl Bridge {
                     state.lock().unwrap().prune();
                     std::thread::sleep(Duration::from_millis(10));
                 }
+                #[cfg(target_os="android")]
+                crate::android::set_playback_active(false);
                 // Hosted drops here, killing and waiting for its child before this worker joins.
                 drop(hosted);
             })?;
@@ -337,13 +385,19 @@ impl Bridge {
             return false;
         }
         let request = command.request.clone();
+        let acknowledgement_timeout = Duration::from_secs(15);
+        #[cfg(target_os = "android")]
+        let acknowledgement_timeout = if command.deck_plan.is_some() || command.source_update.is_some()
+            || command.source_refresh.is_some() || command.demo.is_some() {
+            Duration::from_secs(90)
+        } else { acknowledgement_timeout };
         if self.commands.try_send(command).is_ok() {
             if let Some(reply) = reply {
                 state.control_replies.insert(request.clone(), reply);
             }
             state
                 .pending
-                .insert(request, Instant::now() + Duration::from_secs(15));
+                .insert(request, Instant::now() + acknowledgement_timeout);
             state.feedback = "Applying…".into();
             true
         } else {

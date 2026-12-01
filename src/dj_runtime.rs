@@ -184,6 +184,8 @@ fn run(
     shared: Arc<Shared>,
     initial_request: String,
 ) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    let mut initialization = Some(crate::android::initialization());
     let device = cpal::default_host()
         .default_output_device()
         .ok_or("No default audio output")?;
@@ -259,7 +261,7 @@ fn run(
         while !shared.closed.load(Ordering::Acquire) {
             let frames = shared.frames.load(Ordering::Acquire);
             let foreground = {
-                #[cfg(target_os = "android")] { crate::android::foreground() }
+                #[cfg(target_os = "android")] { crate::android::audio_allowed() }
                 #[cfg(not(target_os = "android"))] { true }
             };
             if frames != last_frames || shared.stopped.load(Ordering::Acquire) || !foreground {
@@ -311,6 +313,8 @@ fn run(
                 let ready = shared.ready[0].load(Ordering::Acquire)
                     && (set.songs.len() == 1 || shared.ready[1].load(Ordering::Acquire));
                 if ready {
+                    #[cfg(target_os = "android")]
+                    drop(initialization.take());
                     for tx in &senders {
                         let _ = tx.try_send(DeckCommand::Retime);
                     }
@@ -474,7 +478,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
             *config,
             move |out: &mut [T], _| {
                 #[cfg(target_os = "android")]
-                if !crate::android::foreground() { out.fill(T::from_sample(0.)); return; }
+                if !crate::android::audio_allowed() { out.fill(T::from_sample(0.)); return; }
                 for block in out.chunks_mut(256 * channels) {
                     let frames = block.len() / channels;
                     decks[0].render(&mut a[..frames * 2]);

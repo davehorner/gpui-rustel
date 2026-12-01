@@ -67,7 +67,12 @@ impl Stage {
         w: u32,
         h: u32,
     ) -> Result<Box<dyn ViewportHost>, Box<dyn std::error::Error>> {
-        pollster::block_on(Self::open_async(shared, settings, backends, w, h))
+        #[cfg(target_os = "android")]
+        let _initialization = crate::android::initialization();
+        let host = pollster::block_on(Self::open_async(shared, settings, backends, w, h))?;
+        #[cfg(target_os = "android")]
+        host.renderer().device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(host)
     }
     pub async fn open_async(
         shared: Shared,

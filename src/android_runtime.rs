@@ -130,7 +130,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
-                if shared.paused.load(Ordering::Acquire) || !crate::android::foreground() {
+                if shared.paused.load(Ordering::Acquire) || !crate::android::audio_allowed() {
                     output.fill(T::from_sample(0.));
                     return;
                 }
@@ -171,6 +171,7 @@ fn run(
     out: mpsc::Sender<Output>,
     shared: Arc<Shared>,
 ) -> Result<(), String> {
+    let initialization = crate::android::initialization();
     let hardware = cpal::default_host()
         .default_output_device()
         .ok_or("No Android audio output")?;
@@ -216,6 +217,7 @@ fn run(
     let mut sequence = 0;
     let mut last_end = 0;
     let mut start_after_prefill = false;
+    drop(initialization);
     let mut clock_progress = Instant::now();
     let mut last_clock = device.clock_seconds();
     stream.play().map_err(|e| e.to_string())?;
@@ -230,7 +232,7 @@ fn run(
     )?;
     while !shared.closed.load(Ordering::Acquire) {
         let now = device.clock_seconds();
-        if now != last_clock || shared.paused.load(Ordering::Acquire) || !crate::android::foreground() {
+        if now != last_clock || shared.paused.load(Ordering::Acquire) || !crate::android::audio_allowed() {
             last_clock = now;
             clock_progress = Instant::now();
         } else if clock_progress.elapsed() > Duration::from_secs(3) {
@@ -373,7 +375,7 @@ fn run(
                 let _ = out.send(Output::Status(error));
             }
         }
-        if (start_after_prefill || !shared.paused.load(Ordering::Acquire)) && crate::android::foreground() {
+        if (start_after_prefill || !shared.paused.load(Ordering::Acquire)) {
             if let Some(library) = session.sample_library() {
                 let mut retry = Vec::new();
                 for (id, sample) in library.take_ready() {
@@ -484,7 +486,7 @@ fn publish(
     adapter.snapshot.session_file = config.score.to_string_lossy().into_owned();
     adapter.snapshot.output_peak = Some(device.take_levels().peak);
     adapter.snapshot.transport = Some(TransportState {
-        paused: shared.paused.load(Ordering::Acquire) || !crate::android::foreground(),
+        paused: shared.paused.load(Ordering::Acquire),
         view_cycle: Some(cycle),
     });
     if let Some(folder) = &config.demo_dir {

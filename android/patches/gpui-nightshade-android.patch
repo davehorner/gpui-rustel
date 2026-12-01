@@ -15,3 +15,69 @@ diff --git a/crates/gpui-nightshade-components/src/viewport.rs b/crates/gpui-nig
                          let _ = entity.update(cx, |this, _| {
                              #[cfg(target_arch = "wasm32")]
                              viewport_touch_bounds(
+diff --git a/crates/gpui-nightshade-components/src/worker.rs b/crates/gpui-nightshade-components/src/worker.rs
+index a2c2664..7f85697 100644
+--- a/crates/gpui-nightshade-components/src/worker.rs
++++ b/crates/gpui-nightshade-components/src/worker.rs
+@@ -297,6 +297,37 @@ fn merge_camera_layout(
+ fn run(
+     shared: &Arc<(Mutex<State>, Condvar)>,
+     factory: &crate::SceneFactory,
++) -> Result<(), Box<dyn std::error::Error>> {
++    #[cfg(not(target_os = "android"))]
++    return run_presented(shared, factory);
++
++    #[cfg(target_os = "android")]
++    loop {
++        {
++            let mut state = shared.0.lock().unwrap();
++            while !state.quit && !state.status.visible {
++                state = shared.1.wait(state).unwrap();
++            }
++            if state.quit { return Ok(()); }
++        }
++        run_presented(shared, factory)?;
++        // Audio lives outside this worker. Retire the entire Vulkan renderer,
++        // not just its frame production, while the Android surface is hidden.
++        // The factory rebuilds the Stage from current application state on return.
++        unsafe extern "C" { fn mallopt(option: i32, value: i32) -> i32; }
++        unsafe { mallopt(-101, 0); }
++        let mut state = shared.0.lock().unwrap();
++        state.image = None;
++        state.status.active = None;
++        state.diagnostics = "Stage GPU resources released while hidden".into();
++        state.changed = true;
++        if state.quit { return Ok(()); }
++    }
++}
++
++fn run_presented(
++    shared: &Arc<(Mutex<State>, Condvar)>,
++    factory: &crate::SceneFactory,
+ ) -> Result<(), Box<dyn std::error::Error>> {
+     let choice = shared.0.lock().unwrap().status.requested;
+     if matches!(
+@@ -456,6 +487,15 @@ fn run(
+             last_layout = Some((request.layout, request.active_view));
+         }
+         if !visible {
++            #[cfg(target_os = "android")]
++            {
++                // Finish submitted work before destroying this device. Otherwise
++                // a quick resume can overlap old Vulkan work with a new renderer.
++                host.renderer().device.poll(wgpu::PollType::wait_indefinitely())?;
++                return Ok(());
++            }
++            #[cfg(not(target_os = "android"))]
++            {
+             if let Some(event) = shared.0.lock().unwrap().input.pop() {
+                 host.pointer_input(event);
+             }
+@@ -482,6 +522,7 @@ fn run(
+                     .unwrap();
+             }
+             continue;
++            }
+         }
+         #[cfg(target_os = "windows")]
+         let retirement_capacity = retired_shared.len() < 2;

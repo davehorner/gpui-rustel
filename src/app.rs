@@ -725,6 +725,12 @@ impl MusicApp {
                     .await;
                 if app
                     .update(cx, |app, cx| {
+                        // The native window stops painting on pause, so Render cannot
+                        // tell the independent Nightshade worker it is hidden.
+                        #[cfg(target_os = "android")]
+                        if !crate::android::foreground() {
+                            app.viewport.update(cx, |viewport, cx| viewport.set_visible(false, cx));
+                        }
                         app.bridge.tick();
                         let sessions: Vec<_> = app
                             .bridge

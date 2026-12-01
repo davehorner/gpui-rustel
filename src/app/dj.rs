@@ -4,6 +4,8 @@ use crate::dj::{self as planner, Entry, Plan, clock};
 use std::sync::mpsc;
 use web_time::Instant;
 
+const STARTUP_TIMEOUT: Duration = Duration::from_secs(if cfg!(target_os = "android") { 90 } else { 12 });
+
 struct QueueRefresh {
     plan: Plan,
     source: String,
@@ -736,7 +738,7 @@ impl MusicApp {
                 .dj
                 .install
                 .as_ref()
-                .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(12))
+                .is_some_and(|(_, at)| at.elapsed() > STARTUP_TIMEOUT)
             {
                 self.dj.install = None;
                 self.dj.active = false;
@@ -778,7 +780,7 @@ impl MusicApp {
                         format!("DJ load failed: {}", r.message)
                     };
                 }
-                Err(mpsc::TryRecvError::Empty) if at.elapsed() < Duration::from_secs(12) => {
+                Err(mpsc::TryRecvError::Empty) if at.elapsed() < STARTUP_TIMEOUT => {
                     self.dj.install = Some((reply, at))
                 }
                 _ => {

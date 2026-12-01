@@ -8,6 +8,36 @@ use std::sync::{
 };
 
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
+static PLAYBACK_ACTIVE: AtomicBool = AtomicBool::new(false);
+static AUDIO_ALLOWED: AtomicBool = AtomicBool::new(true);
+static AUDIO_STOP: AtomicBool = AtomicBool::new(false);
+static AUDIO_ERROR: Mutex<Option<&'static str>> = Mutex::new(None);
+// GPU shader compilation and QuickJS/deck construction both have transient
+// allocation peaks. Keep those startup phases from overlapping on phones.
+static INITIALIZATION: Mutex<()> = Mutex::new(());
+pub(crate) fn initialization() -> std::sync::MutexGuard<'static, ()> {
+    INITIALIZATION.lock().unwrap_or_else(|error| error.into_inner())
+}
+pub fn playback_wanted() -> bool { PLAYBACK_ACTIVE.load(Ordering::Acquire) }
+pub(crate) fn set_playback_active(active: bool) { PLAYBACK_ACTIVE.store(active, Ordering::Release); }
+pub(crate) fn audio_allowed() -> bool { AUDIO_ALLOWED.load(Ordering::Acquire) }
+pub fn set_audio_focus(state: i32) {
+    AUDIO_ALLOWED.store(state > 0, Ordering::Release);
+    if state > 0 { *AUDIO_ERROR.lock().unwrap() = None; }
+    else if state < 0 {
+        *AUDIO_ERROR.lock().unwrap() = Some(if state == -1 {
+            "Android audio focus was denied. Stop other audio, then start playback again."
+        } else { "Android could not start the media playback service. Open Rustel and start playback again." });
+    }
+}
+pub fn request_audio_stop() {
+    AUDIO_ALLOWED.store(false, Ordering::Release);
+    PLAYBACK_ACTIVE.store(false, Ordering::Release);
+    AUDIO_STOP.store(true, Ordering::Release);
+}
+pub(crate) fn take_audio_stop() -> bool { AUDIO_STOP.swap(false, Ordering::AcqRel) }
+pub(crate) fn audio_error() -> Option<String> { AUDIO_ERROR.lock().unwrap().map(str::to_owned) }
+
 static INPUT_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn input_epoch() -> u64 { INPUT_EPOCH.load(Ordering::Acquire) }
 pub fn set_foreground(value: bool) {

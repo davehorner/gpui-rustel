@@ -12,6 +12,31 @@ Studio's Keyboard button opens Android text input and a native navigation keypad
 with Esc, Tab, arrows and Ctrl+Enter. Its layout accounts for system bars, display
 cutouts and the text keyboard. Preferences and sample caches use app-private storage.
 
+Native score and DJ playback use a media-playback foreground service with a
+media notification and Stop control. A partial wake lock keeps the audio clock
+running with the screen off. Hiding the Stage releases its Vulkan renderer and
+recreates it when shown again, without pausing the native audio output. Music,
+Studio and DJ MCP tools keep their process-owned server while the GPU is absent.
+The service is requested before score/deck preparation. GPU initialization and
+native audio startup are serialized to avoid overlapping allocation peaks;
+returning to Stage can therefore show its last frame while the renderer reloads.
+Audio-focus loss pauses audible output; a permanent loss or unplugging headphones
+stops playback. Pausing or finishing
+the DJ queue releases the service and wake lock. This does not survive force-stop
+or guarantee survival under Android memory pressure.
+
+Background playback validation (2026-12-01, Moto G 5G / Android 15): native score
+playback advanced with nonzero output while locked, then paused and released its
+service. A fresh three-track DJ run completed both crossfades and all 20 reference
+bars (37.5 seconds) while locked, in the same process. An extended six-track set
+completed 62 reference bars (116.25 seconds); the native Vulkan Stage was rebuilt
+during playback before another screen-off interval. Music MCP remained available
+without the renderer, and queue completion released the foreground service.
+These checks followed reproducible LOW_MEMORY failures in earlier builds;
+foreground-service preparation, serialized startup and GPU retirement are all
+needed for the validated lifecycle. Native APK build, Android renderer/MCP patch
+roundtrips and the WASM library check passed.
+
 Native Android instrument sources have a 2× amplitude trim (+6.02 dB) before
 effects and mixing. Score gain relationships and master gain are retained;
 the existing output limiter still handles peaks. This applies to Android's
