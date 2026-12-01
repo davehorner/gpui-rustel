@@ -5702,3 +5702,71 @@ diff --git a/crates/studio/src/app/mouse.rs b/crates/studio/src/app/mouse.rs
                  self.select_scene(index);
              }
              return Ok(true);
+diff --git a/crates/studio/src/menu.rs b/crates/studio/src/menu.rs
+--- a/crates/studio/src/menu.rs
++++ b/crates/studio/src/menu.rs
+@@ -886,11 +886,29 @@
+ 
+ /// Where each title sits on the bar. One function, used by the renderer and
+ /// by hit-testing, so a click can never land on a title the bar did not draw.
++fn title_padding(menus: &[Menu], bar: Rect) -> u16 {
++    let text: usize = menus.iter().map(|m| UnicodeWidthStr::width(m.title.as_str())).sum();
++    if text + menus.len() * usize::from(TITLE_PAD) + 1 > usize::from(bar.width) { 1 } else { TITLE_PAD }
++}
++fn short_titles(menus: &[Menu], bar: Rect) -> bool {
++    let text: usize = menus.iter().map(|m| UnicodeWidthStr::width(m.title.as_str())).sum();
++    text + menus.len() + 1 > usize::from(bar.width)
++}
++fn bar_title(menu: &Menu, short: bool) -> &str {
++    match (short, menu.title.as_str()) {
++        (true, "Transport") => "Trans",
++        (true, "Options") => "Opts",
++        _ => &menu.title,
++    }
++}
++
+ pub fn title_rects(menus: &[Menu], bar: Rect) -> Vec<Rect> {
+     let mut rects = Vec::with_capacity(menus.len());
++    let padding = title_padding(menus, bar);
++    let short = short_titles(menus, bar);
+     let mut x = bar.x.saturating_add(1);
+     for menu in menus {
+-        let width = UnicodeWidthStr::width(menu.title.as_str()) as u16 + TITLE_PAD;
++        let width = UnicodeWidthStr::width(bar_title(menu, short)) as u16 + padding;
+         if x >= bar.right() {
+             rects.push(Rect::new(bar.right(), bar.y, 0, 0));
+             continue;
+@@ -1113,6 +1131,8 @@
+         area,
+         Style::default().bg(theme.surface).fg(theme.foreground),
+     );
++    let inset = title_padding(menus, area) / 2;
++    let short = short_titles(menus, area);
+     for (index, rect) in title_rects(menus, area).iter().enumerate() {
+         if rect.is_empty() {
+             continue;
+@@ -1127,12 +1147,12 @@
+             Style::default().fg(theme.foreground)
+         };
+         buffer.set_style(*rect, style);
+-        let title = &menus[index].title;
++        let title = bar_title(&menus[index], short);
+         buffer.set_stringn(
+-            rect.x + 1,
++            rect.x + inset,
+             rect.y,
+             title,
+-            usize::from(rect.width.saturating_sub(1)),
++            usize::from(rect.width.saturating_sub(inset)),
+             style,
+         );
+         // The mnemonic is marked, not merely documented: it is the whole
+@@ -1141,7 +1161,7 @@
+             let before = UnicodeWidthStr::width(&title[..at]) as u16;
+             if let Some(letter) = title[at..].chars().next() {
+                 buffer.set_stringn(
+-                    rect.x + 1 + before,
++                    rect.x + inset + before,
+                     rect.y,
+                     letter.to_string(),
+                     1,

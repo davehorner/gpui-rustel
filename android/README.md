@@ -280,3 +280,14 @@ Studio scene navigation follow-up (2026-12-01):
   Follow playing returned to Cafe y lluvia, and playback was stopped through MCP.
 - Android APK build and the combined browser/Android engine patch reverse/apply
   roundtrip passed (135 files restored byte-for-byte). No push was performed.
+
+
+Portrait menu follow-up (2026-12-01):
+
+- The shared Studio menu reduces title padding when the full row would clip.
+  Smaller widths also abbreviate Transport/Options to Trans/Opts. Drawing,
+  click targets and dropdown anchors use the same responsive layout.
+- The ARM64 APK was installed and all seven menu titles, including Help, were
+  visible in portrait. Tapping Help opened Keyboard reference/About inside the
+  screen. Automatic rotation was restored after the portrait check.
+- The combined engine patch reverse/apply roundtrip passed for 136 files.
