@@ -47,6 +47,8 @@ struct Evaluation {
 pub struct DesktopStudio {
     pub scene_mode:bool,
     pub dj_active:bool,
+    pub follow_playback:bool,
+    audible_scene:String,
     scene_launch:Option<SceneLaunch>,
     draft_id: String,
     draft_revision: u64,
@@ -87,6 +89,8 @@ impl DesktopStudio {
         Ok(Self {
             scene_mode:false,
             dj_active:false,
+            follow_playback:true,
+            audible_scene:String::new(),
             scene_launch:None,
             draft_id,
             draft_revision: 0,
@@ -120,8 +124,28 @@ impl DesktopStudio {
         let mut studio=Self::new(&tracks[0].source,cx)?;studio.ui=StudioUi::new(&tracks[0].source,Some(&state))?;studio.scene_mode=true;Ok(studio)
     }
     pub fn scene_name(&self)->String{self.ui.host_document().2.strip_suffix(".strudel").unwrap_or(&self.ui.host_document().2).to_owned()}
-    pub fn select_scene_named(&mut self,name:&str,cx:&mut Context<Self>)->Result<(),String>{self.ui.host_scene_named(name)?;cx.notify();Ok(())}
-    pub fn mark_audible_scene(&mut self,name:&str){if self.scene_mode{self.ui.host_scene_audible(name);}}
+    pub fn select_scene_named(&mut self,name:&str,cx:&mut Context<Self>)->Result<(),String>{self.ui.host_scene_named(name)?;self.marked=None;self.follow_playback=false;cx.notify();Ok(())}
+    pub fn mark_audible_scene(&mut self,name:&str,cx:&mut Context<Self>) {
+        if !self.scene_mode { return; }
+        self.ui.host_scene_audible(name);
+        if self.audible_scene != name {
+            self.audible_scene = name.to_owned();
+            if self.follow_playback {
+                self.marked = None;
+                if let Err(error) = self.ui.host_scene_named(name) { self.status = error; }
+            }
+            cx.notify();
+        }
+    }
+    pub fn toggle_follow_playback(&mut self,cx:&mut Context<Self>) {
+        self.follow_playback = !self.follow_playback;
+        if self.follow_playback && !self.audible_scene.is_empty() {
+            self.marked = None;
+            if let Err(error) = self.ui.host_scene_named(&self.audible_scene) { self.status = error; }
+        }
+        cx.notify();
+    }
+
     pub fn import_scenes(&mut self,tracks:&[crate::dj_score::Track])->Result<(),String>{for track in tracks{self.ui.host_scene_import(&track.title,&track.source)?;}Ok(())}
     pub fn take_scene_launch(&mut self)->Option<SceneLaunch>{self.scene_launch.take()}
     pub fn scene_submitted(&mut self,launch:SceneLaunch,result:Result<(mpsc::Receiver<music_link::Response>,usize),String>,cx:&mut Context<Self>){
@@ -366,7 +390,7 @@ impl DesktopStudio {
             self.draft_revision = self.draft_revision.saturating_add(1);
             self.observed_draft = Some(observed);
         }
-        serde_json::json!({"draft_id":self.draft_id(),"revision":self.draft_revision,"source":source,"scene":name,"scene_id":scene,"editor_revision":editor_revision,"dirty":source!=self.running_source,"open":open,"execution_pending":self.pending.is_some(),"running_session":frame.snapshot.as_ref().map(|s|&s.value.session),"running_generation":frame.snapshot.as_ref().map(|s|s.value.generation)})
+        serde_json::json!({"following_playback":self.follow_playback,"audible_scene":self.audible_scene,"draft_id":self.draft_id(),"revision":self.draft_revision,"source":source,"scene":name,"scene_id":scene,"editor_revision":editor_revision,"dirty":source!=self.running_source,"open":open,"execution_pending":self.pending.is_some(),"running_session":frame.snapshot.as_ref().map(|s|&s.value.session),"running_generation":frame.snapshot.as_ref().map(|s|s.value.generation)})
     }
     pub fn mcp_request(
         &mut self,
@@ -410,6 +434,7 @@ impl DesktopStudio {
                 }
                 match self.ui.host_set_draft(source) {
                     Ok(()) => {
+                        self.follow_playback = false;
                         self.marked = None;
                         self.status = "Studio draft updated; playback unchanged".into();
                         let mut changed = self.capture_draft(frame, open);
@@ -504,7 +529,12 @@ impl DesktopStudio {
             self.foxy_selected = None;
             self.foxy_drag = None;
         }
+        let before = self.ui.host_document();
         let result = self.ui.event(event);
+        // Browsing or editing a scene pins that document; playback keeps running.
+        let after = self.ui.host_document();
+        if after != before { self.follow_playback = false; }
+        if after.0 != before.0 { self.marked = None; }
         self.event_result(result, cx);
     }
     pub fn tick(&mut self, frame: &Frame, bridge: &mut Bridge, cx: &mut Context<Self>) {

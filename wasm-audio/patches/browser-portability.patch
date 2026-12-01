@@ -5684,3 +5684,21 @@ index ccbf7d96bfa19b924d5e838131aa9251cef1fff3..57539be6b56dd4861328c1cddfcf9def
          ] {
              assert!(!same_instructions(playing, typed), "{typed:?}");
          }
+diff --git a/crates/studio/src/app/mouse.rs b/crates/studio/src/app/mouse.rs
+--- a/crates/studio/src/app/mouse.rs
++++ b/crates/studio/src/app/mouse.rs
+@@ -417,7 +417,13 @@
+             return Ok(true);
+         }
+         if within(self.regions.scenes, x, y) {
+-            if let Some(index) = self.scene_chip_at(x, y) {
++            let strip = view::scene_strip_layout(self.regions.scenes, &self.scene_chips());
++            // The three-column overflow counters are navigation targets, too.
++            if strip.before > 0 && x < self.regions.scenes.x.saturating_add(3) {
++                self.step_scene(-1);
++            } else if strip.after > 0 && x >= self.regions.scenes.right().saturating_sub(3) {
++                self.step_scene(1);
++            } else if let Some(index) = self.scene_chip_at(x, y) {
+                 self.select_scene(index);
+             }
+             return Ok(true);

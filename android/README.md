@@ -260,3 +260,23 @@ Native memory follow-up (same phone, 2026-11-30):
 - Bounded `files/android-memory.log` diagnostics record ring depth/refusals and
   process RSS off the audio callback, so future pressure can be distinguished
   from an audio-device failure. No renderer/material quality mode was changed.
+
+
+Studio scene navigation follow-up (2026-12-01):
+
+- Named Studio documents follow the audible DJ track by default, using the same
+  crossfade visibility choice as Stage. The separate Playing/Stopped title always
+  identifies the runtime track while the editor can browse another scene.
+- Selecting or editing a scene pins that document and turns Follow playing off.
+  The touch button turns following back on and immediately selects the audible
+  scene. Following changes selection, not saved document contents.
+- The scene strip's three-column overflow counters now step backward/forward.
+  This fix is in the shared browser-portability patch, so it is not restricted
+  to Android input handling. When remaining tabs fit, they can be selected directly.
+- Phone checks observed automatic Medianoche -> Cafe y lluvia editor/title changes,
+  navigated through scene 30 with the right counter, selected the final visible
+  Studio tab, and returned through the left counter. An unsent Sample bank draft
+  survived a set restart and a DJ track change; the draft was restored afterward,
+  Follow playing returned to Cafe y lluvia, and playback was stopped through MCP.
+- Android APK build and the combined browser/Android engine patch reverse/apply
+  roundtrip passed (135 files restored byte-for-byte). No push was performed.

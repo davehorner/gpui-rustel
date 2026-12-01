@@ -119,8 +119,12 @@ impl MusicApp {
             studio.update(cx, |studio, cx| {
                 studio.foxy_context(self.bridge.shared.clone(), &frame.visual, self.studio_open);
                 studio.dj_active=self.dj.active;
+                if self.dj.active && let Some(plan)=&self.dj.plan {
+                    let i=plan.visible_index(self.dj.cycle,self.dj.x);
+                    if let Err(error)=studio.import_scenes(&self.dj.catalogue) { studio.status=error; }
+                    studio.mark_audible_scene(&self.dj.catalogue[plan.queue[i].track].title,cx);
+                }
                 studio.tick(&frame, &mut self.bridge, cx);
-                if self.dj.active && let Some(plan)=&self.dj.plan{let i=plan.current(self.dj.cycle);studio.mark_audible_scene(&self.dj.catalogue[plan.queue[i].track].title);}
                 for request in requests {
                     studio.mcp_request(request, &frame, &mut self.bridge, self.studio_open, cx);
                 }
@@ -853,6 +857,24 @@ impl Render for MusicApp {
             let play = studio.clone();
             let stop = studio.clone();
             let keyboard = studio.clone();
+            let follow = studio.clone();
+            let following = studio.read(cx).follow_playback;
+            let scene_mode = studio.read(cx).scene_mode;
+            let dj_transport = self.dj_clock().is_some();
+            let snapshot = self.snapshot();
+            let playing = if dj_transport { self.dj.active } else {
+                snapshot.as_ref().is_some_and(|s| s.transport.as_ref().is_some_and(|t| !t.paused))
+            };
+            let playing_title = if dj_transport {
+                self.dj.plan.as_ref().map(|plan| {
+                    let i=plan.visible_index(self.dj.cycle,self.dj.x);
+                    self.dj.catalogue[plan.queue[i].track].title.clone()
+                })
+            } else {
+                snapshot.as_ref().map(|s| if !s.demo.is_empty() { s.demo.clone() } else {
+                    std::path::Path::new(&s.session_file).file_stem().and_then(|s|s.to_str()).unwrap_or("Live score").to_owned()
+                })
+            };
             let keyboard_open = studio.read(cx).touch_keys_open();
             return div()
                 .size_full()
@@ -894,7 +916,12 @@ impl Render for MusicApp {
                         .child(Button::new("studio-keyboard").label(if keyboard_open { "Hide keyboard" } else { "Keyboard" }).on_click(move |_, window, cx| {
                             keyboard.update(cx, |studio, cx| studio.toggle_touch_keys(window, cx));
                         }))
-                        .child("Studio · native GPUI · shared runtime"),
+                        .when(scene_mode, |row| row.child(
+                            Button::new("studio-follow-playback")
+                                .label(if following { "Follow playing: on" } else { "Follow playing: off" })
+                                .on_click(move |_, _, cx| follow.update(cx, |studio,cx| studio.toggle_follow_playback(cx)))
+                        ))
+                        .child(playing_title.map(|title| format!("{}: {title}",if playing { "Playing" } else { "Stopped" })).unwrap_or_else(|| "Studio · native GPUI · shared runtime".into())),
                 )
                 .when(self.dj.active,|view|view.child(div().px_2().pb_1().text_xs().child(self.dj_scene_status())))
                 .child(div().flex_1().min_h_0().overflow_hidden().child(studio))
