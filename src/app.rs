@@ -652,15 +652,16 @@ impl MusicApp {
             })
             .disabled(!ready)
             .on_click(cx.listener(move |app, _, _, cx| {
+                #[cfg(not(target_arch = "wasm32"))]
                 if app.dj_clock().is_some() {
                     match &action {
                         TransportCommand::Play => app.dj_start(cx),
                         TransportCommand::Stop => app.dj_stop(cx),
                         _ => app.send(|c| c.transport = Some(action.clone()), cx),
                     }
-                } else {
-                    app.send(|c| c.transport = Some(action.clone()), cx)
+                    return;
                 }
+                app.send(|c| c.transport = Some(action.clone()), cx)
             }))
     }
     pub(crate) fn new(
