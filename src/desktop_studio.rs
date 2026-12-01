@@ -8,7 +8,7 @@ use crossterm::event::{
     MouseEventKind,
 };
 use gpui_kit::*;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::prelude::FluentBuilder;
 use ratatui::{
     buffer::Buffer,
@@ -67,6 +67,11 @@ pub struct DesktopStudio {
     pending: Option<Evaluation>,
     marked: Option<std::ops::Range<usize>>,
     touch_keys: bool,
+    navigation_repeat: Option<Task<()>>,
+    navigation_touch: Option<(KeyCode, Point<Pixels>)>,
+    selection_touch: Option<Point<Pixels>>,
+    keypad_bottom: f32,
+    navigation_bounds: std::collections::BTreeMap<&'static str, Bounds<Pixels>>,
     pub status: String,
     foxy_pool: Option<crate::foxy_views::native::Pool>,
     foxy_cameras: std::collections::BTreeMap<String, crate::foxy_views::Camera>,
@@ -109,6 +114,11 @@ impl DesktopStudio {
             pending: None,
             marked: None,
             touch_keys: false,
+            navigation_repeat: None,
+            navigation_touch: None,
+            selection_touch: None,
+            keypad_bottom: 64.,
+            navigation_bounds: Default::default(),
             status: "Studio · existing Rustel runtime".into(),
             foxy_pool: None,
             foxy_cameras: Default::default(),
@@ -161,6 +171,7 @@ impl DesktopStudio {
         base: &crate::model::Visual,
         visible: bool,
     ) {
+        if !visible { self.navigation_repeat = None; }
         if !visible || !self.ui.host_foxy_interactive() {
             self.foxy_selected = None;
             self.foxy_drag = None;
@@ -322,6 +333,7 @@ impl DesktopStudio {
     pub fn set_master_db(&mut self,db:f32,cx:&mut Context<Self>){self.ui.host_master_gain_db(db.clamp(-60.,64.));cx.notify();}
     pub fn touch_keys_open(&self) -> bool { self.touch_keys }
     pub fn toggle_touch_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation_repeat = None;
         self.touch_keys = !self.touch_keys;
         if self.touch_keys {
             window.focus(&self.focus, cx);
@@ -331,17 +343,93 @@ impl DesktopStudio {
         }
         cx.notify();
     }
-    fn navigation_key(&self, id: &'static str, label: &'static str, code: KeyCode, modifiers: KeyModifiers, cx: &mut Context<Self>) -> Button {
-        Button::new(id).label(label).on_click(cx.listener(move |view, _, window, cx| {
-            cx.stop_propagation();
-            window.focus(&view.focus, cx);
-            view.event(Event::Key(KeyEvent::new(code, modifiers)), cx);
-        }))
+    fn start_navigation_repeat(&mut self, code: KeyCode, modifiers: KeyModifiers, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation_repeat = None;
+        window.focus(&self.focus, cx);
+        self.event(Event::Key(KeyEvent::new(code, modifiers)), cx);
+        #[cfg(target_os = "android")]
+        let input_epoch = crate::android::input_epoch();
+        self.navigation_repeat = Some(cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            loop {
+                let keep_going = view.update(cx, |view,cx| {
+                    #[cfg(target_os = "android")]
+                    if !crate::android::foreground() || crate::android::input_epoch() != input_epoch { return false; }
+                    if !view.touch_keys { return false; }
+                    view.event(Event::Key(KeyEvent::new(code, modifiers)), cx);
+                    true
+                }).unwrap_or(false);
+                if !keep_going { break; }
+                cx.background_executor().timer(Duration::from_millis(75)).await;
+            }
+        }));
+    }
+    fn navigation_key(&self, id: &'static str, label: &'static str, code: KeyCode, modifiers: KeyModifiers, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new(id).label(label).ghost().text_color(rgb(0xffffff))
+            .border_1().border_color(rgba(0x58718c55));
+        let arrow = matches!(code, KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right);
+        let button = if arrow {
+            button.on_mouse_down(MouseButton::Left, cx.listener(move |view, _, window, cx| {
+                cx.stop_propagation(); view.navigation_touch=None;
+                view.start_navigation_repeat(code,modifiers,window,cx);
+            }))
+            .on_mouse_up(MouseButton::Left,cx.listener(|view,_,_,_|view.navigation_repeat=None))
+            .on_mouse_up_out(MouseButton::Left,cx.listener(|view,_,_,_|view.navigation_repeat=None))
+            .on_click(cx.listener(move |view,event:&ClickEvent,_,cx|{
+                cx.stop_propagation();
+                if event.is_keyboard(){view.event(Event::Key(KeyEvent::new(code,modifiers)),cx);}
+            }))
+        } else {
+            button.on_click(cx.listener(move |view,_,window,cx|{
+                cx.stop_propagation();view.navigation_repeat=None;view.navigation_touch=None;
+                window.focus(&view.focus,cx);view.event(Event::Key(KeyEvent::new(code,modifiers)),cx);
+            }))
+        };
+        let view = cx.entity().downgrade();
+        let measure_view = view.clone();
+        div().relative().h(px(48.))
+            .when(code==KeyCode::Enter,|key|key.w_full())
+            .when(code!=KeyCode::Enter,|key|key.w(px(52.)))
+            .child(button.size_full())
+            .child(canvas(move |bounds,_,cx| {
+                let _=measure_view.update(cx,|view,_| {view.navigation_bounds.insert(id,bounds);});
+            },move |bounds,_,window,_|{
+                let view=view.clone();
+                window.on_mouse_event(move |event:&TouchDragEvent,phase,window,cx|{
+                    if phase!=DispatchPhase::Bubble{return;}
+                    let _=view.update(cx,|view,cx|{
+                        let active=view.navigation_touch==Some((code,event.start_position));
+                        match event.phase {
+                            TouchPhase::Started if bounds.contains(&event.start_position)=>{
+                                window.prevent_default();cx.stop_propagation();
+                                view.navigation_touch=Some((code,event.start_position));
+                                if arrow{view.start_navigation_repeat(code,modifiers,window,cx);}
+                            }
+                            TouchPhase::Ended|TouchPhase::Cancelled if active=>{
+                                view.navigation_repeat=None;view.navigation_touch=None;cx.stop_propagation();
+                                if !arrow && event.phase==TouchPhase::Ended && bounds.contains(&event.position){
+                                    window.focus(&view.focus,cx);view.event(Event::Key(KeyEvent::new(code,modifiers)),cx);
+                                }
+                            }
+                            TouchPhase::Moved if active=>cx.stop_propagation(),
+                            _=>{}
+                        }
+                    });
+                });
+            }).absolute().top_0().left_0().size_full()).into_any_element()
     }
     fn touch_keypad(&self, cx: &mut Context<Self>) -> AnyElement {
-        div().absolute().right_2().bottom_2().p_2().rounded_md()
-            .bg(rgb(0x182638)).border_1().border_color(rgb(0x58718c))
+        div().absolute().right_2().bottom(px(self.keypad_bottom)).p_2().rounded_md()
+            .border_1().border_color(rgba(0x58718c55))
             .flex().flex_col().gap_1()
+            .child(canvas(|_,_,_|(),|bounds,_,window,_|{
+                window.on_mouse_event(move |event:&TouchDragEvent,phase,window,cx|{
+                    if phase==DispatchPhase::Bubble && bounds.contains(&event.start_position){
+                        if event.phase==TouchPhase::Started{window.prevent_default();}
+                        cx.stop_propagation();
+                    }
+                });
+            }).absolute().top_0().left_0().size_full())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_move(|_, _, cx| cx.stop_propagation())
             .child(div().flex().gap_1()
@@ -390,7 +478,8 @@ impl DesktopStudio {
             self.draft_revision = self.draft_revision.saturating_add(1);
             self.observed_draft = Some(observed);
         }
-        serde_json::json!({"following_playback":self.follow_playback,"audible_scene":self.audible_scene,"draft_id":self.draft_id(),"revision":self.draft_revision,"source":source,"scene":name,"scene_id":scene,"editor_revision":editor_revision,"dirty":source!=self.running_source,"open":open,"execution_pending":self.pending.is_some(),"running_session":frame.snapshot.as_ref().map(|s|&s.value.session),"running_generation":frame.snapshot.as_ref().map(|s|s.value.generation)})
+        let navigation_keys=if self.touch_keys {self.navigation_bounds.iter().map(|(id,b)|(*id,[f32::from(b.origin.x)*self.pixel_ratio,f32::from(b.origin.y)*self.pixel_ratio,f32::from(b.size.width)*self.pixel_ratio,f32::from(b.size.height)*self.pixel_ratio])).collect::<std::collections::BTreeMap<_,_>>()}else{Default::default()};
+        serde_json::json!({"editor_grid":{"origin":[f32::from(self.bounds.origin.x)*self.pixel_ratio,f32::from(self.bounds.origin.y)*self.pixel_ratio],"cell":[self.cell_width*self.pixel_ratio,18.*self.pixel_ratio],"footer_top":(f32::from(self.bounds.origin.y)+f32::from(self.bounds.size.height)-self.keypad_bottom+8.)*self.pixel_ratio},"navigation_keys":navigation_keys,"selection":self.ui.host_selection(),"following_playback":self.follow_playback,"audible_scene":self.audible_scene,"draft_id":self.draft_id(),"revision":self.draft_revision,"source":source,"scene":name,"scene_id":scene,"editor_revision":editor_revision,"dirty":source!=self.running_source,"open":open,"execution_pending":self.pending.is_some(),"running_session":frame.snapshot.as_ref().map(|s|&s.value.session),"running_generation":frame.snapshot.as_ref().map(|s|s.value.generation)})
     }
     pub fn mcp_request(
         &mut self,
@@ -1040,7 +1129,7 @@ impl Render for DesktopStudio {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        entity.update(cx, |view, _| {
+                        entity.update(cx, |view, _cx| {
                             view.bounds = bounds;
                             view.pixel_ratio = window.scale_factor();
                             let measure = window.text_system().shape_line(
@@ -1057,17 +1146,47 @@ impl Render for DesktopStudio {
                                 None,
                             );
                             view.cell_width = f32::from(measure.width).max(1.);
-                            view.ui
+                            let buffer = view.ui
                                 .render(
                                     (f32::from(bounds.size.width) / view.cell_width)
                                         .clamp(20., 300.)
                                         as u16,
                                     (f32::from(bounds.size.height) / 18.).clamp(10., 120.) as u16,
                                 )
-                                .ok()
+                                .ok();
+                            #[cfg(target_os="android")]
+                            {
+                                let bottom=view.ui.host_footer_top().map_or(8.,|y|(f32::from(bounds.size.height)-f32::from(y)*18.+8.).max(8.));
+                                if view.keypad_bottom!=bottom{view.keypad_bottom=bottom;_cx.notify();}
+                            }
+                            buffer
                         })
                     },
                     move |bounds, buffer, window, cx| {
+                        let touch_view=paint_entity.downgrade();
+                        window.on_mouse_event(move |event:&TouchDragEvent,phase,window,cx|{
+                            if phase!=DispatchPhase::Bubble{return;}
+                            let _=touch_view.update(cx,|view,cx|{
+                                let active=view.selection_touch==Some(event.start_position);
+                                match event.phase {
+                                    TouchPhase::Started if bounds.contains(&event.start_position)=>{
+                                        window.prevent_default();cx.stop_propagation();
+                                        view.selection_touch=Some(event.start_position);
+                                        window.focus(&view.focus,cx);
+                                        view.mouse(event.position,MouseEventKind::Down(TerminalButton::Left),Modifiers::default(),cx);
+                                    }
+                                    TouchPhase::Moved if active=>{
+                                        cx.stop_propagation();
+                                        view.mouse(event.position,MouseEventKind::Drag(TerminalButton::Left),Modifiers::default(),cx);
+                                    }
+                                    TouchPhase::Ended|TouchPhase::Cancelled if active=>{
+                                        cx.stop_propagation();view.selection_touch=None;
+                                        view.mouse(event.position,MouseEventKind::Up(TerminalButton::Left),Modifiers::default(),cx);
+                                    }
+                                    _=>{}
+                                }
+                            });
+                        });
                         let view = paint_entity.read(cx);
                         let width = view.cell_width;
                         let focus = view.focus.clone();

@@ -4,11 +4,14 @@ use gpui_kit::*;
 use gpui_nightshade_components::NightshadeViewport;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 static FOREGROUND: AtomicBool = AtomicBool::new(true);
+static INPUT_EPOCH: AtomicU64 = AtomicU64::new(0);
+pub(crate) fn input_epoch() -> u64 { INPUT_EPOCH.load(Ordering::Acquire) }
 pub fn set_foreground(value: bool) {
+    if !value { INPUT_EPOCH.fetch_add(1, Ordering::AcqRel); }
     FOREGROUND.store(value, Ordering::Release);
 }
 pub(crate) fn foreground() -> bool {

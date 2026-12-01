@@ -101,16 +101,21 @@ diff --git a/crates/studio/src/app.rs b/crates/studio/src/app.rs
          #[cfg(all(feature = "external-host", not(target_arch = "wasm32")))]
          scenes.host_directory(workspace.path().to_owned());
          let worker = StudioWorker::browser().map_err(|e| e.message)?;
-@@ -3734,7 +3738,7 @@
+@@ -3734,7 +3738,12 @@
      pub fn cursor(&self) -> Option<(u16, u16)> {
          self.cursor
      }
 -    #[cfg(target_arch = "wasm32")]
++    #[cfg(target_os = "android")]
++    pub fn host_footer_top(&self) -> Option<u16> {
++        (!self.app.regions.footer.is_empty()).then_some(self.app.regions.footer.y)
++    }
++
 +    #[cfg(any(target_arch = "wasm32", target_os = "android"))]
      pub fn clipboard(&mut self) -> String {
          PlatformClipboard::browser_text()
      }
-@@ -3760,11 +3764,11 @@
+@@ -3760,11 +3769,11 @@
          self.app.flush_pending_evaluation();
          self.app.flush_pending_sliders();
          let mut commands = self.app.worker.browser_commands();

@@ -291,3 +291,27 @@ Portrait menu follow-up (2026-12-01):
   visible in portrait. Tapping Help opened Keyboard reference/About inside the
   screen. Automatic rotation was restored after the portrait check.
 - The combined engine patch reverse/apply roundtrip passed for 136 files.
+
+
+Android Studio touch editing/keypad follow-up (2026-12-01):
+
+- Android tap-and-drag now selects text like the existing WASM Studio. Direct
+  claimed touch gestures deliver down/drag/up to the real Studio mouse handler.
+  WASM sources and behavior were left unchanged in this follow-up.
+- Navigation keys use equal 52-by-48 logical-pixel cells: Up/Down share the same
+  column and Ctrl+Enter spans the grid. The panel has no fill and ghost keys have
+  transparent backgrounds with faint borders, keeping the source visible.
+- The keypad sits above the actual footer/meter boundary, including the partial
+  terminal row. The geometry accessor is Android-only in rustel-android.patch.
+- Held arrows act immediately, repeat after 350 ms and then every 75 ms. GPUI's
+  normal synthesized touch click happens after release, so native touch starts
+  are claimed directly. Release, cancellation, hiding Studio/keypad and Android
+  backgrounding cancel repeat. Other keys retain single activation behavior.
+- Phone verification passed: larger key bounds, aligned centers, all keys above
+  the meter, drag selection, exactly one movement for a tap, all four held arrows,
+  release outside, and background/return cancellation. A Right hold moved 12 bytes
+  and Left 13; the score remained unchanged. Automatic rotation was restored.
+- Read-only Studio MCP state includes selection and rendered navigation/editor
+  geometry for reliable inspection without hardcoded screen coordinates.
+- ARM64 APK build, whitespace checks and the combined engine-patch reverse/apply
+  roundtrip passed. Installed on the connected phone; no push was performed.
