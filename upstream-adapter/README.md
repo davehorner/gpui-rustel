@@ -55,4 +55,10 @@ The opt-in native test launches the real CLI, receives events and audio, transpo
 
 ## Next step: link the engine in-process
 
-Upstream `docs/embedding.md` and `crates/engine/examples/session_callback.rs` provide the foundation: put `Session` and QuickJS on a dedicated worker with `QUERY_WORKER_STACK_BYTES`; schedule bounded owned audio events into `Ring`; consume those events in a host-owned `LiveScalarBackend` audio callback. GPUI and Nightshade must not evaluate JavaScript or wait on the audio callback. Keep one audio owner and use its sample clock. The CLI currently supplies continuous scheduling, file watching, controls and diagnostics; replacing those responsibilities is the remaining in-process hosting work.
+GPUI now offers `--embedded --score=FILE` using its shared native Session/CPAL
+host, while retaining this adapter for `--rustel=EXE`. Both owned modes can use
+`--publish-hub=HOST:PORT`; the existing `--hub=HOST:PORT` mode remains a remote
+viewer/controller. `--serve-hub` lets the desktop itself own the TCP, WebSocket
+and Bespoke HTTP hub endpoints in process. See the main README for commands and verification scope.
+
+Upstream `docs/embedding.md` and `crates/engine/examples/session_callback.rs` provide the foundation: put `Session` and QuickJS on a dedicated worker with `QUERY_WORKER_STACK_BYTES`; schedule bounded owned audio events into `Ring`; consume those events in a host-owned `LiveScalarBackend` audio callback. GPUI and Nightshade must not evaluate JavaScript or wait on the audio callback. Keep one audio owner and use its sample clock. The shared host supplies continuous scheduling, controls and diagnostics. Embedded score changes use the command path; automatic external-file watching remains a CLI feature.

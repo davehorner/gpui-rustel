@@ -107,6 +107,10 @@ impl MusicApp {
         Ok(())
     }
     pub(super) fn dj_studio_frame(&self, cx: &App) -> Frame {
+        if !self.dj.active {
+            let embedded=self.bridge.shared.lock().unwrap().sessions.keys().find(|id|id.starts_with("embedded-score-")).cloned();
+            if let Some(id)=embedded {return Frame::read_session(&self.bridge.shared,&self.settings,Some(&id));}
+        }
         let Some(studio) = &self.studio else { return Frame::read(&self.bridge.shared,&self.settings) };
         if !studio.read(cx).scene_mode {
             return Frame::read(&self.bridge.shared,&self.settings);
@@ -220,6 +224,7 @@ impl MusicApp {
             .clone()
             .ok_or("Scene validation unavailable")?;
         let name = launch.name.clone();
+        let expected_clock=self.dj_clock().filter(|s|self.dj.active && !s.transport.as_ref().is_some_and(|t|t.paused)).map(|s|s.session.clone());
         let checked = launch.source.clone();
         let (tx, rx) = mpsc::sync_channel(1);
         cx.spawn(async move |app, cx| {
@@ -236,7 +241,7 @@ impl MusicApp {
                             .unwrap_or("Scene validation failed")
                             .to_owned());
                     }
-                    app.dj_launch_validated(id, track, name, cx)
+                    app.dj_launch_validated(id, track, name, expected_clock, cx)
                 })
                 .map_err(|e| e.to_string())
                 .and_then(|r| r);
@@ -270,9 +275,21 @@ impl MusicApp {
         id: usize,
         mut track: crate::dj_score::Track,
         name: String,
+        expected_clock: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<mpsc::Receiver<music_link::Response>, String> {
-        if !self.dj.active || self.dj.refresh.is_some() {
+        let clock=self.dj_clock();
+        if expected_clock.is_none() {
+            let target=self.bridge.shared.lock().unwrap().sessions.values()
+                .find(|s|s.at.elapsed()<Duration::from_secs(3) && (s.value.session.starts_with("embedded-score-") || s.value.session.starts_with("android-score-")))
+                .map(|s|s.value.clone()).ok_or("No current embedded runtime; restart audio")?;
+            let mut c=command();c.source_update=Some(track.source.to_string());c.studio_direct=true;
+            let reply=self.bridge.send_with_reply(&target,c).ok_or("Scene execution was not queued")?;
+            self.dj.active=false;self.settings.lock().unwrap().session=target.session.clone();
+            self.dj.status=format!("Playing scene {name} in the embedded runtime");cx.notify();return Ok(reply);
+        }
+        if !self.dj.active || self.dj.refresh.is_some() || clock.as_ref().map(|s|&s.session)!=expected_clock.as_ref()
+            || clock.as_ref().is_some_and(|s|s.transport.as_ref().is_some_and(|t|t.paused)) {
             return Err("Set changed while preparing the scene; launch again".into());
         }
         let plan = self.dj.plan.as_ref().ok_or("No scene schedule")?;
@@ -308,7 +325,7 @@ impl MusicApp {
                 return Err(e);
             }
         };
-        let snapshot = self.dj_clock().ok_or("No DJ clock")?;
+        let snapshot = clock.unwrap();
         let mut c = command();
         let mut data = next.deck_plan();
         data["launch_track"] = serde_json::json!(id);
@@ -734,6 +751,11 @@ impl MusicApp {
             .find(|s| s.value.session.starts_with("dj-clock-"))
             .cloned();
         let Some(received) = clock else {
+            if self.dj.install.is_none() {
+                self.dj.active=false;self.dj.mix=None;self.dj.cue=None;self.dj.refresh=None;self.dj.sent=None;
+                let embedded=self.bridge.shared.lock().unwrap().sessions.keys().find(|id|id.starts_with("embedded-score-")).cloned();
+                if let Some(id)=embedded {let mut visual=self.settings.lock().unwrap();if visual.session.starts_with("dj-"){visual.session=id;}}
+            }
             if self
                 .dj
                 .install
@@ -750,6 +772,9 @@ impl MusicApp {
             return;
         };
         let s = &received.value;
+        if self.dj.install.is_none() && self.dj.plan.is_some() && s.source==self.dj.source {
+            self.dj.active=!s.transport.as_ref().is_some_and(|t|t.paused);
+        }
         if let Some((reply, at)) = self.dj.install.take() {
             match reply.try_recv() {
                 Ok(r) => {

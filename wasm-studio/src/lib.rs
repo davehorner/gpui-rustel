@@ -8,6 +8,7 @@ use wasm_bindgen::prelude::*;
 #[allow(dead_code)]
 #[path = "../../src/source_identity.rs"]
 mod source_identity;
+mod partial;
 #[wasm_bindgen]
 extern "C" {
     #[wasm_bindgen(js_namespace = console, js_name = error)]
@@ -82,6 +83,11 @@ impl Studio {
     }
     pub fn source(&self) -> String {
         self.inner.source()
+    }
+    pub fn line_update(&self, applied: &str) -> Result<String, JsValue> {
+        let (_, caret) = self.inner.host_selection();
+        let (source, line) = partial::merge_line(&self.inner.source(), applied, caret).map_err(error)?;
+        Ok(json!({"source":source,"line":line}).to_string())
     }
     pub fn goto_source_range(&mut self, from: usize, to: usize) -> Result<(), JsValue> {
         on_caller_stack(|| self.inner.goto_source_range(from, to)).map_err(error)

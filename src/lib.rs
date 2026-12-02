@@ -19,6 +19,8 @@ mod desktop_studio;
 mod model;
 #[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
 mod native;
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+mod local_hub;
 mod provenance;
 mod stage;
 mod state;
@@ -35,10 +37,14 @@ mod studio_mcp;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod dj_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod embedded_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod owned_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+mod hub_link;
 
 mod dj_stage;
 
 #[cfg(target_os = "android")]
 pub mod android;
-#[cfg(target_os = "android")]
-mod android_runtime;

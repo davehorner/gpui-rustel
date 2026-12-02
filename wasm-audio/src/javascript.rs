@@ -108,35 +108,9 @@ struct Overrides {
     #[serde(default)]
     transpose: BTreeMap<u32, i16>,
 }
-#[wasm_bindgen]
-pub struct JavaScriptEngine {
-    capture_visuals: bool,
-    cycle_origin: f64,
-    visual_mask: u64,
-    orbit_gains: [f32; rustel_engine::audio::MAX_ORBITS],
-    visual_history: BTreeMap<u8, Vec<f32>>,
-    scheduler: Scheduler,
-    backend: ScalarBackend,
-    library: Library,
-    frame: u64,
-    sample_rate: u32,
-    cps: f64,
-    events: Vec<Value>,
-    traces: BTreeMap<u64, rustel_engine::scheduler::ScheduleTraceEvent>,
-    metadata: Value,
-    missing: Vec<Value>,
-    sample_bytes: usize,
-    next_sample: u32,
-    runtime: JsRuntime,
-}
-#[wasm_bindgen]
-impl JavaScriptEngine {
-    #[wasm_bindgen(constructor)]
-    pub fn new(source: &str, sample_rate: u32, overrides: &str) -> Result<Self, String> {
-        if source.len() > 512 * 1024 || !(8000..=96000).contains(&sample_rate) {
-            return Err("Invalid JavaScript source size or sample rate".into());
-        }
-        let overrides: Overrides = serde_json::from_str(overrides).map_err(|e| e.to_string())?;
+struct PreparedScore { runtime: JsRuntime, metadata: Value }
+fn prepare_score(source: &str, sample_rate: u32, overrides: &Overrides) -> Result<PreparedScore, String> {
+    if source.len() > 512*1024 || !(8000..=96000).contains(&sample_rate) { return Err("Invalid JavaScript source size or sample rate".into()); }
         let runtime = JsRuntime::new().map_err(|e| e.to_string())?;
         runtime.set_lane_tagging(true);
         runtime.set_native_tier(false);
@@ -182,6 +156,68 @@ impl JavaScriptEngine {
             return Err("Invalid score tempo".into());
         }
         runtime.set_cps(cps);
+        let metadata = json!({"cps":cps,"source":source,"samples":effects.samples,"preload":effects.preload,"lanes":lanes.iter().enumerate().map(|(i,l)|json!({"id":format!("#{i}"),"label":if l.label.is_empty(){format!("Lane {}",i+1)}else{l.label.clone()},"line":l.line,"transpose":overrides.transpose.get(&(i as u32)).copied().unwrap_or(0)})).collect::<Vec<_>>()});
+    let mut metadata = metadata;
+    metadata["declared_cps"] = json!(effects.cps);
+    if !runtime.has_active_pattern() { return Err("The JavaScript score produced no pattern".into()); }
+    Ok(PreparedScore { runtime, metadata })
+}
+fn probe_runtime(runtime: &JsRuntime, begin: f64, end: f64) -> Result<String, String> {
+        if !begin.is_finite() || !end.is_finite() || end <= begin || end - begin > 8. {
+            return Err("Invalid sample probe range".into());
+        }
+        runtime.set_cycle_time(begin);
+        let haps = runtime
+            .query_cancellable(
+                Slot::Active,
+                0,
+                Fraction::from_f64(begin).ok_or("Invalid probe begin")?,
+                Fraction::from_f64(end).ok_or("Invalid probe end")?,
+                Duration::from_millis(750),
+                &AtomicBool::new(false),
+            )
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for hap in haps.into_iter().take(8192) {
+            let value: Value =
+                serde_json::from_str(&hap.value.json_stringify().ok_or("Invalid score value")?)
+                    .map_err(|e| e.to_string())?;
+            out.push(value);
+        }
+        serde_json::to_string(&out).map_err(|e| e.to_string())
+}
+#[wasm_bindgen]
+pub struct JavaScriptEngine {
+    capture_visuals: bool,
+    cycle_origin: f64,
+    visual_mask: u64,
+    orbit_gains: [f32; rustel_engine::audio::MAX_ORBITS],
+    visual_history: BTreeMap<u8, Vec<f32>>,
+    scheduler: Scheduler,
+    backend: ScalarBackend,
+    library: Library,
+    frame: u64,
+    sample_rate: u32,
+    cps: f64,
+    events: Vec<Value>,
+    traces: BTreeMap<u64, rustel_engine::scheduler::ScheduleTraceEvent>,
+    metadata: Value,
+    missing: Vec<Value>,
+    sample_bytes: usize,
+    next_sample: u32,
+    runtime: JsRuntime,
+    prepared: Option<PreparedScore>,
+}
+#[wasm_bindgen]
+impl JavaScriptEngine {
+    #[wasm_bindgen(constructor)]
+    pub fn new(source: &str, sample_rate: u32, overrides: &str) -> Result<Self, String> {
+        if source.len() > 512 * 1024 || !(8000..=96000).contains(&sample_rate) {
+            return Err("Invalid JavaScript source size or sample rate".into());
+        }
+        let overrides: Overrides = serde_json::from_str(overrides).map_err(|e| e.to_string())?;
+        let PreparedScore { runtime, metadata } = prepare_score(source, sample_rate, &overrides)?;
+        let cps = metadata["cps"].as_f64().ok_or("Missing score tempo")?;
         let pattern = runtime
             .active_pattern()
             .ok_or("The JavaScript score produced no pattern")?;
@@ -199,7 +235,6 @@ impl JavaScriptEngine {
             }
             scheduler.lane_controls_mut().set_transpose(lane, semitones);
         }
-        let metadata = json!({"cps":cps,"source":source,"samples":effects.samples,"preload":effects.preload,"lanes":lanes.iter().enumerate().map(|(i,l)|json!({"id":format!("#{i}"),"label":if l.label.is_empty(){format!("Lane {}",i+1)}else{l.label.clone()},"line":l.line,"transpose":scheduler.lane_controls().transpose_of(i as u32)})).collect::<Vec<_>>()});
         let mut backend = ScalarBackend::new();
         backend.init(sample_rate)?;
         Ok(Self {
@@ -221,6 +256,7 @@ impl JavaScriptEngine {
             sample_bytes: 0,
             next_sample: 2,
             runtime,
+            prepared: None,
         })
     }
     pub fn logs_json(&self) -> String {
@@ -229,31 +265,42 @@ impl JavaScriptEngine {
     pub fn metadata_json(&self) -> String {
         self.metadata.to_string()
     }
+    /// Stage a new graph without replacing the device, clock, voices or sample IDs.
+    pub fn prepare_update(&mut self, source: &str) -> Result<String, String> {
+        self.prepared = None;
+        let overrides = Overrides { cps: Some(self.cps), ..Default::default() };
+        let mut prepared = prepare_score(source, self.sample_rate, &overrides)?;
+        let labels = |metadata: &Value| metadata["lanes"].as_array().unwrap().iter()
+            .map(|lane| lane["label"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>();
+        if labels(&prepared.metadata) != labels(&self.metadata) || prepared.metadata["samples"] != self.metadata["samples"] || prepared.metadata["declared_cps"] != self.metadata["declared_cps"] {
+            return Err("Use Run score when changing tempo, lane layout or sample setup".into());
+        }
+        for (index, lane) in prepared.metadata["lanes"].as_array_mut().unwrap().iter_mut().enumerate() {
+            lane["transpose"] = json!(self.scheduler.lane_controls().transpose_of(index as u32));
+        }
+        let result = prepared.metadata.to_string();
+        self.prepared = Some(prepared);
+        Ok(result)
+    }
+    pub fn probe_update_json(&self, begin: f64, end: f64) -> Result<String, String> {
+        let prepared = self.prepared.as_ref().ok_or("No pending line update")?;
+        probe_runtime(&prepared.runtime, begin, end)
+    }
+    pub fn cancel_update(&mut self) { self.prepared = None; }
+    pub fn commit_update(&mut self) -> Result<String, String> {
+        let prepared = self.prepared.take().ok_or("No pending line update")?;
+        let pattern = prepared.runtime.active_pattern().ok_or("The line produced no pattern")?;
+        let now = self.frame as f64 / self.sample_rate as f64;
+        let cycle = self.cycle_origin + now*self.cps;
+        self.scheduler.replace_pattern_continued_until(pattern, now, Some(self.cps), cycle, now, None);
+        self.runtime = prepared.runtime;
+        self.metadata = prepared.metadata;
+        self.traces.clear();
+        Ok(json!({"frame":self.frame,"cycle":cycle,"metadata":self.metadata}).to_string())
+    }
     /// Query the real graph for assets before committing playback. No voice substitutions.
     pub fn probe_json(&self, begin: f64, end: f64) -> Result<String, String> {
-        if !begin.is_finite() || !end.is_finite() || end <= begin || end - begin > 8. {
-            return Err("Invalid sample probe range".into());
-        }
-        self.runtime.set_cycle_time(begin);
-        let haps = self
-            .runtime
-            .query_cancellable(
-                Slot::Active,
-                0,
-                Fraction::from_f64(begin).ok_or("Invalid probe begin")?,
-                Fraction::from_f64(end).ok_or("Invalid probe end")?,
-                Duration::from_millis(750),
-                &AtomicBool::new(false),
-            )
-            .map_err(|e| e.to_string())?;
-        let mut out = Vec::new();
-        for hap in haps.into_iter().take(8192) {
-            let value: Value =
-                serde_json::from_str(&hap.value.json_stringify().ok_or("Invalid score value")?)
-                    .map_err(|e| e.to_string())?;
-            out.push(value);
-        }
-        serde_json::to_string(&out).map_err(|e| e.to_string())
+        probe_runtime(&self.runtime, begin, end)
     }
     pub fn needs_sample(&self, json: &str) -> Result<bool, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;

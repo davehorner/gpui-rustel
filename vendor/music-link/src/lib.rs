@@ -1,5 +1,7 @@
 //! Shared music messages. Network I/O never runs on a Session or audio thread.
 use serde::{Deserialize, Serialize};
+#[cfg(not(target_arch = "wasm32"))]
+pub mod hub;
 
 pub const SNAPSHOT_TOPIC: &str = "music/snapshot";
 pub const COMMAND_TOPIC: &str = "music/command";

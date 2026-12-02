@@ -5770,3 +5770,19 @@ diff --git a/crates/studio/src/menu.rs b/crates/studio/src/menu.rs
                      rect.y,
                      letter.to_string(),
                      1,
+diff --git a/crates/runtime/src/live.rs b/crates/runtime/src/live.rs
+--- a/crates/runtime/src/live.rs
++++ b/crates/runtime/src/live.rs
+@@ -572,6 +572,12 @@
+     /// the outgoing score keeps sounding until the replacement can render.
+     pub fn cut_takeover_deferred_for_loading(&self) -> bool {
+         self.cut_takeover_deferred_for_loading
++    }
++
++    /// A stopped native device can start after its initial/replacement batch publishes.
++    #[cfg(not(target_arch = "wasm32"))]
++    pub fn prefill_ready(&self) -> bool {
++        !self.generation_needs_prefill && self.pending_generation.is_none() && self.rollback_pending.is_none()
+     }
+ 
+     pub fn pending(&self) -> usize {

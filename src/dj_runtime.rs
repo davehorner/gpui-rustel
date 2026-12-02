@@ -210,7 +210,8 @@ fn run(
     let mut senders = Vec::new();
     let mut workers = Vec::new();
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    // Hub-connected instances must not publish identical deck/clock sessions.
+    let id = ((std::process::id() as u64) << 32) | NEXT.fetch_add(1, Ordering::Relaxed);
     for (deck, endpoint) in [a, b].into_iter().enumerate() {
         let (tx, rx) = mpsc::sync_channel(16);
         senders.push(tx);

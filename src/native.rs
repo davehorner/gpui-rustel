@@ -4,7 +4,11 @@ use gpui_nightshade_components::NightshadeViewport;
 use std::sync::{Arc, Mutex};
 pub fn run() {
     let mut hub = "127.0.0.1:9612".to_owned();
+    let mut hub_requested = false;
     let mut executable = None;
+    let mut embedded = false;
+    let mut publish_hub = None;
+    let mut serve_hub = None;
     let mut score = None;
     let mut demo_dir = Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("demos"));
     let mut silent = false;
@@ -22,6 +26,15 @@ pub fn run() {
     for arg in std::env::args().skip(1) {
         if let Some(value) = arg.strip_prefix("--hub=") {
             hub = value.to_owned();
+            hub_requested = true;
+        } else if arg == "--embedded" {
+            embedded = true;
+        } else if arg == "--serve-hub" {
+            serve_hub = Some("127.0.0.1:9612".to_owned());
+        } else if let Some(value) = arg.strip_prefix("--serve-hub=") {
+            serve_hub = Some(value.to_owned());
+        } else if let Some(value) = arg.strip_prefix("--publish-hub=") {
+            publish_hub = Some(value.to_owned());
         } else if let Some(value) = arg.strip_prefix("--presentation=") {
             backend = value.parse().expect("valid presentation backend");
         } else if let Some(value) = arg.strip_prefix("--rustel=") {
@@ -42,14 +55,26 @@ pub fn run() {
             silent = true;
         } else if arg == "--help" {
             println!(
-                "gpui-rustel [--hub=127.0.0.1:9612] [--presentation=auto|vulkan-shared|readback] [--rustel=EXE --score=FILE [--silent]] [--agent-port=9620 | --no-agent]"
+                "gpui-rustel [--hub=127.0.0.1:9612 | (--embedded | --rustel=EXE) --score=FILE [--silent] [--publish-hub=127.0.0.1:9612]] [--serve-hub[=127.0.0.1:9612]] [--presentation=auto|vulkan-shared|readback] [--agent-port=9620 | --no-agent]"
             );
             return;
         } else {
             panic!("unknown argument: {arg}");
         }
     }
-    let bridge = match (executable, score) {
+    assert!(!(embedded && executable.is_some()), "Choose --embedded or --rustel=EXE");
+    assert!(serve_hub.is_none() || (!hub_requested && publish_hub.is_none()), "Choose --serve-hub or an existing --hub/--publish-hub");
+    let _local_hub = serve_hub.as_ref().map(|address| {
+        let address: std::net::SocketAddr = address.parse().expect("Hub address must be an IP address and TCP port");
+        hub = address.to_string();
+        if embedded || executable.is_some() { publish_hub = Some(hub.clone()); }
+        crate::local_hub::LocalHub::start(address).expect("start desktop music hub")
+    });
+    assert!(!hub_requested || (!embedded && executable.is_none()), "--hub selects a remote client; use --publish-hub with --embedded or --rustel");
+    let mut bridge = match (executable, score) {
+        (None, Some(score)) if embedded => Bridge::hosted_with_mode(rustel_ui_adapter::Config {
+            executable: Default::default(), score, silent, demo_dir,
+        }, crate::owned_runtime::HostMode::Embedded).expect("start embedded runtime worker"),
         (Some(executable), Some(score)) => Bridge::hosted(rustel_ui_adapter::Config {
             executable,
             score,
@@ -57,11 +82,12 @@ pub fn run() {
             demo_dir,
         })
         .expect("start owned runtime worker"),
-        (None, None) if !silent => Bridge::connect(hub).expect("start music client"),
+        (None, None) if !silent && !embedded && publish_hub.is_none() => Bridge::connect(hub).expect("start music client"),
         _ => panic!(
-            "owned mode requires both --rustel=EXE and --score=FILE; --silent applies only to owned mode"
+            "owned mode requires (--embedded or --rustel=EXE) and --score=FILE; --silent and --publish-hub require owned mode"
         ),
     };
+    if let Some(address) = publish_hub { bridge.publish_to(address).expect("start music-link publisher"); }
     let mut visual = Visual::default();
     visual.agent_port = if no_agent { None } else { agent_port };
     if !no_agent {
@@ -89,7 +115,9 @@ pub fn run() {
                 },
                 cx,
                 move |window, cx| {
-                    window.set_window_title(if bridge.is_hosted() {
+                    window.set_window_title(if embedded {
+                        "GPUI Rustel — Embedded"
+                    } else if bridge.is_hosted() {
                         "GPUI Rustel — Hosted Upstream"
                     } else {
                         "GPUI Rustel — Live Pattern Field"

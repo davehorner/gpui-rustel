@@ -1,0 +1,22 @@
+const assert=require('node:assert/strict'),path=require('node:path');
+const {JavaScriptEngine}=require(path.resolve(process.argv[2]||'target/rustel-browser-audio-test/rustel_browser_audio.js'));
+const source='$: note("c3*4").s("sine").gain(.1)\n$: note("e4*4").s("sine").gain(.1)';
+const engine=new JavaScriptEngine(source,48000,'{}');
+for(let i=0;i<8;i++)engine.render(4096);
+const frame=engine.frame(),changed=source.replace('c3','d3');
+const previous=JSON.parse(engine.events_json()).map(e=>e.id);
+engine.prepare_update(changed);assert.equal(engine.frame(),frame);
+const probe=JSON.parse(engine.probe_update_json(0,2));assert(probe.length>0);
+const commit=JSON.parse(engine.commit_update());assert.equal(commit.frame,frame);assert.equal(engine.frame(),frame);
+assert.equal(commit.metadata.source,changed);
+const events=[];
+for(let i=0;i<24;i++){assert(engine.render(4096).some(v=>Math.abs(v)>.001));events.push(...JSON.parse(engine.events_json()));}
+assert(events.some(e=>e.lane==='#0'&&Math.abs(e.pitch-50)<.01));
+assert(events.some(e=>e.lane==='#1'&&Math.abs(e.pitch-64)<.01));
+assert(events.every(e=>e.id>Math.max(-1,...previous)));
+const saved=engine.frame();assert.throws(()=>engine.prepare_update('$: broken('));
+assert.equal(engine.frame(),saved);assert.equal(JSON.parse(engine.metadata_json()).source,changed);
+assert(engine.render(4096).some(v=>Math.abs(v)>.001));
+assert.throws(()=>engine.prepare_update(changed+'\n$: note("a4").s("sine")'));
+engine.free();
+console.log('PASS: in-place WASM graph update preserves frame, sibling notes, audio output and monotonic event IDs; invalid edits preserve playback');

@@ -21,6 +21,7 @@ export class LocalAudioHost {
     this.consoleMessages=[];this.consoleListeners=new Set();
     this.viewer=viewer;this.session=`browser-${crypto.randomUUID()}`;this.generation=0;this.loadSequence=0;this.progress=null;this.frame=0;this.playing=false;this.events=[];this.sequence=0;this.error=null;this.starting=false;this.sampleRate=48000;this.loading=null;this.volume=0.25;this.transportRequests=new Map();this.tempoRequests=new Map();this.tempoSegments=[];this.transportEpoch=0;this.audioInit=null;this.initializingAudio=false;
     this.assetVersion=new URL(import.meta.url).searchParams.get('v')||'dev';
+    this.sourceRequests=new Map();this.sourceRevision=0;this.sourceUpdating=false;
     const workerUrl=new URL('./audio-worker.js',import.meta.url);workerUrl.searchParams.set('v',this.assetVersion);
     this.worker=new Worker(workerUrl,{type:'module'});
     this.ready=new Promise((resolve,reject)=>{this.workerReady=resolve;this.workerFailure=reject;});
@@ -57,6 +58,12 @@ export class LocalAudioHost {
   response(request,accepted,message=''){if(request)this.message('music/response',{request,accepted,message});}
   failure(message){this.error=String(message);this.playing=false;this.node?.port.postMessage({kind:'play',playing:false});this.message('music/status',`Browser audio error: ${message}`);this.cancelLoad(message);this.workerFailure?.(Error(message));}
   async receive(data){
+    if(data.kind==='source-result'){
+      const pending=this.sourceRequests.get(data.request);if(!pending)return;
+      clearTimeout(pending.timer);this.sourceRequests.delete(data.request);
+      if(data.error||data.generation!==this.generation)pending.reject(Error(data.error||'Stale line acknowledgement'));
+      else pending.resolve(data);return;
+    }
     if(data.kind==='tempo-result'){
       const pending=this.tempoRequests.get(data.request);if(!pending)return;
       clearTimeout(pending.timer);this.tempoRequests.delete(data.request);
@@ -89,7 +96,7 @@ export class LocalAudioHost {
     if(data.kind==='error'){if(this.loading?.generation===data.generation){const load=this.loading;clearTimeout(load.timer);this.loading=null;this.progress=null;load.reject(Error(data.message));}else this.failure(data.message);}
   }
   async load(score,demo){
-    await this.ready;if(this.loading)throw Error('A score is already loading');
+    await this.ready;if(this.loading||this.sourceUpdating)throw Error('A score update is already loading');
     return new Promise((resolve,reject)=>{
       const generation=++this.loadSequence;
       const timer=setTimeout(()=>this.cancelLoad('Score/sample loading timed out after 60 seconds'),60000);
@@ -171,10 +178,33 @@ export class LocalAudioHost {
     this.mapTempoContext=tempoContextMap(this.graphSource||'',score.source||'');
     this.score=score;if(this.metadata)this.metadata.cps=cps;
   }
+  async updateSource(source){
+    await this.ready;
+    if(this.loading||this.starting||this.sourceUpdating||this.score?.format!=='javascript')throw Error('Play a JavaScript score before running one line');
+    if(typeof source!=='string'||new TextEncoder().encode(source).length>512*1024)throw Error('Updated score exceeds 512 KiB');
+    const baseSource=this.score.source,request=crypto.randomUUID();this.sourceUpdating=true;
+    try{
+      const result=await new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>{this.worker.postMessage({kind:'cancel-source-update'});this.sourceRequests.delete(request);reject(Error('Line update timed out'));},30000);
+        this.sourceRequests.set(request,{resolve,reject,timer});
+        this.worker.postMessage({kind:'source-update',request,generation:this.generation,baseSource:this.graphSource||baseSource,source,cycle:this.cycleAtFrame(),sampleRate:this.sampleRate});
+      });
+      const map=tempoContextMap(baseSource,source);
+      this.events=this.events.map(event=>({...event,context:(event.context||[]).map(map).filter(Boolean)}));
+      this.score={...this.score,source};this.metadata=result.metadata;this.graphSource=source;this.mapTempoContext=range=>range;this.sourceRevision++;
+      this.publish();return this.generation;
+    }finally{this.sourceUpdating=false;}
+  }
+  cancelSourceUpdate(){
+    if(!this.sourceUpdating)return;
+    this.worker.postMessage({kind:'cancel-source-update'});
+    for(const request of this.sourceRequests.values()){clearTimeout(request.timer);request.reject(Error('Line update cancelled'));}
+    this.sourceRequests.clear();this.sourceUpdating=false;
+  }
   async command(command){
     if(command.session!==this.session||command.generation!==this.generation)throw Error('Stale browser score generation');
     const action=command.transport?.action;
-    if(this.loading||this.starting){if(action==='stop')this.cancelLoad();else if(action!=='pause'&&!(action==='play'&&this.initializingAudio&&!this.starting))throw Error('Browser audio is loading');}
+    if(this.loading||this.starting||this.sourceUpdating){if(action==='stop'){this.cancelLoad();this.cancelSourceUpdate();}else if(action!=='pause'&&!(action==='play'&&this.initializingAudio&&!this.starting))throw Error('Browser audio is loading');}
     if(command.transport){
       const action=command.transport.action;
       if(action==='play'){const epoch=++this.transportEpoch;this.starting=true;try{if(!this.score)await this.load(structuredClone(this.demos[this.demo]),this.demo);await this.enable();if(epoch!==this.transportEpoch)throw Error('Play cancelled');await this.playback(true);}finally{this.starting=false;}}
@@ -227,5 +257,5 @@ export class LocalAudioHost {
       this.message('music/audio',{version:1,session:this.session,generation:this.generation,sequence:++this.sequence,stream_id:1,epoch:this.generation,end_frame:this.frame,sample_rate:this.sampleRate,device_time:this.frame/this.sampleRate,scope:Array.from(scope),spectrum:Array.from(spectrum,v=>Number.isFinite(v)?v:-120),sides:Array.from(this.stereo.left,(left,i)=>[left,this.stereo.right[i]])});
     }
   }
-  close(){for(const request of this.tempoRequests.values()){clearTimeout(request.timer);request.reject(Error('Audio host closed'));}this.tempoRequests.clear();this.transportEpoch++;clearInterval(this.timer);window.removeEventListener('rustel-command',this.onCommand);this.worker.terminate();this.node?.disconnect();if(!this.sharedOutput)this.context?.close();}
+  close(){for(const requests of [this.tempoRequests,this.sourceRequests]){for(const request of requests.values()){clearTimeout(request.timer);request.reject(Error('Audio host closed'));}requests.clear();}this.transportEpoch++;clearInterval(this.timer);window.removeEventListener('rustel-command',this.onCommand);this.worker.terminate();this.node?.disconnect();if(!this.sharedOutput)this.context?.close();}
 }

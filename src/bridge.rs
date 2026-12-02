@@ -7,10 +7,7 @@ use std::{
 use web_time::Instant;
 
 pub use crate::state::*;
-#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
-use rustel_ui_adapter::Hosted as OwnedRuntime;
-#[cfg(target_os = "android")]
-use crate::android_runtime::Hosted as OwnedRuntime;
+use crate::owned_runtime::{HostMode, OwnedRuntime};
 pub struct Bridge {
     pub shared: Shared,
     commands: mpsc::SyncSender<Command>,
@@ -18,6 +15,7 @@ pub struct Bridge {
     serial: u64,
     worker: Option<std::thread::JoinHandle<()>>,
     restart: Option<mpsc::SyncSender<()>>,
+    hub_link: Option<crate::hub_link::Link>,
 }
 impl Bridge {
     pub fn connect(address: String) -> std::io::Result<Self> {
@@ -106,9 +104,13 @@ impl Bridge {
             serial: 0,
             worker: Some(worker),
             restart: None,
+            hub_link: None,
         })
     }
     pub fn hosted(config: rustel_ui_adapter::Config) -> std::io::Result<Self> {
+        Self::hosted_with_mode(config, if cfg!(target_os = "android") { HostMode::Embedded } else { HostMode::Process })
+    }
+    pub fn hosted_with_mode(config: rustel_ui_adapter::Config, mode: HostMode) -> std::io::Result<Self> {
         let shared = Arc::new(Mutex::new(State {
             status: "Starting owned upstream Rustel".into(),
             ..Default::default()
@@ -120,7 +122,7 @@ impl Bridge {
         let worker = std::thread::Builder::new()
             .name("gpui-rustel-runtime".into())
             .spawn(move || {
-                let hosted = match OwnedRuntime::spawn(config.clone()) {
+                let hosted = match OwnedRuntime::spawn(config.clone(), mode) {
                     Ok(hosted) => hosted,
                     Err(error) => {
                         state.lock().unwrap().status = format!("Rustel could not start: {error}");
@@ -131,6 +133,8 @@ impl Bridge {
                 let mut hosted = Some(hosted);
                 let mut decks: Option<crate::dj_runtime::Host> = None;
                 let mut direct_apply: Option<Command> = None;
+                #[cfg(not(target_os = "android"))]
+                let mut embedded_source: Option<String> = None;
                 #[cfg(target_os = "android")]
                 let mut preparing_audio = false;
                 loop {
@@ -157,13 +161,22 @@ impl Bridge {
                     for () in restarts.try_iter() {
                         drop(decks.take());
                         direct_apply = None;
-                        #[cfg(target_os = "android")]
-                        {
+                        #[cfg(not(target_os = "android"))]
+                        let restart_source = if mode == HostMode::Embedded { embedded_source.clone() } else { None };
+                        if mode == HostMode::Embedded && (cfg!(target_os = "android") || hosted.as_ref().is_none_or(|h|!h.is_healthy())) {
                             drop(hosted.take());
+                            #[cfg(target_os = "android")]
                             crate::android::release_unused_memory("runtime retired");
                         }
-                        if hosted.is_none() { hosted=OwnedRuntime::spawn(config.clone()).ok(); }
-                        let result = hosted.as_ref().ok_or_else(||"Runtime restart failed".to_owned()).and_then(|h|h.restart());
+                        if hosted.is_none() {
+                            hosted=OwnedRuntime::spawn(config.clone(), mode).ok();
+                            #[cfg(not(target_os = "android"))]
+                            if hosted.is_some() && let Some(source) = restart_source {
+                                let mut restore = command(); restore.request = "restore-embedded-score".into(); restore.source_update = Some(source);
+                                direct_apply = Some(restore);
+                            }
+                        }
+                        let result = hosted.as_ref().ok_or_else(||"Runtime restart failed".to_owned()).and_then(|h|if direct_apply.is_some(){Ok(())}else{h.restart()});
                         let mut state = state.lock().unwrap();
                         state.sessions.clear();
                         state.audio.clear();
@@ -189,35 +202,50 @@ impl Bridge {
                         if matches!(command.transport.as_ref(), Some(music_link::TransportCommand::Stop | music_link::TransportCommand::Pause)) {
                             preparing_audio = false;
                         }
-                        let reopen = {
-                            #[cfg(target_os = "android")]
-                            { decks.is_none() && hosted.as_ref().is_none_or(|h| !h.is_healthy()) && command.deck_plan.is_none() }
-                            #[cfg(not(target_os = "android"))]
-                            { false }
-                        };
-                        let result = if (command.studio_direct && decks.is_some()) || reopen {
+                        let reopen = mode == HostMode::Embedded && decks.is_none()
+                            && hosted.as_ref().is_none_or(|h| !h.is_healthy()) && command.deck_plan.is_none();
+                        let return_to_studio = decks.is_some() && (command.studio_direct
+                            || (command.session.starts_with("embedded-score-")
+                                && (command.source_update.is_some() || matches!(command.transport,Some(music_link::TransportCommand::Play)))));
+                        let result = if return_to_studio || reopen {
                             drop(decks.take());
-                            drop(hosted.take());
+                            if cfg!(target_os="android") || hosted.as_ref().is_none_or(|h|!h.is_healthy()) {drop(hosted.take());}
                             #[cfg(target_os = "android")]
                             crate::android::release_unused_memory("studio output retired");
-                            {let mut state=state.lock().unwrap();state.sessions.clear();state.audio.clear();state.dj_stage=None;}
-                            match OwnedRuntime::spawn(config.clone()) {
-                                Ok(runtime)=>{hosted=Some(runtime);direct_apply=Some(command);Ok(())},
-                                Err(error)=>Err(error.to_string()),
+                            {let mut state=state.lock().unwrap();state.sessions.retain(|id,_|!id.starts_with("dj-"));state.audio.retain(|id,_|!id.starts_with("dj-"));state.dj_stage=None;}
+                            if hosted.is_none() {
+                                match OwnedRuntime::spawn(config.clone(), mode) {
+                                    Ok(runtime)=>{hosted=Some(runtime);direct_apply=Some(command);Ok(())},
+                                    Err(error)=>Err(error.to_string()),
+                                }
+                            } else {
+                                direct_apply=Some(command);Ok(())
                             }
                         } else if let Some(plan)=command.deck_plan.clone() {
                             if decks.as_ref().is_some_and(|h| !h.is_healthy()) { drop(decks.take()); }
                             if let Some(decks)=&decks { decks.send(command) } else {
                                 // Retire the old stream before opening the shared A/B output.
-                                drop(hosted.take());
+                                if !cfg!(target_os="android") && mode==HostMode::Embedded {
+                                    if let Some(runtime)=&hosted {
+                                        let target=state.lock().unwrap().sessions.values().find(|s|s.value.session.starts_with("embedded-score-")).map(|s|s.value.clone());
+                                        if let Some(target)=target {
+                                            let mut stop=crate::bridge::command();stop.session=target.session.clone();stop.generation=target.generation;
+                                            stop.transport=Some(music_link::TransportCommand::Stop);let _=runtime.send(stop);
+                                        }
+                                    }
+                                } else {drop(hosted.take());}
                                 #[cfg(target_os = "android")]
                                 crate::android::release_unused_memory("output retired for DJ");
-                                state.lock().unwrap().sessions.clear();
+                                state.lock().unwrap().sessions.retain(|id,_|!cfg!(target_os="android") && id.starts_with("embedded-score-"));
                                 match crate::dj_runtime::Host::spawn(plan,command.request.clone()) {
                                     Ok(host)=>{decks=Some(host);Ok(())}, Err(e)=>Err(e),
                                 }
                             }
-                        } else if let Some(decks)=&decks {decks.send(command)} else {
+                        } else if let Some(decks)=&decks {
+                            if command.session.starts_with("embedded-score-") {
+                                hosted.as_ref().ok_or_else(||"Embedded runtime unavailable".to_owned()).and_then(|h|h.send(command))
+                            }else{decks.send(command)}
+                        } else {
                             hosted.as_ref().ok_or_else(||"Runtime unavailable; restart audio".to_owned()).and_then(|h|h.send(command))
                         };
                         if let Err(error) = result {
@@ -233,12 +261,17 @@ impl Bridge {
                             state.feedback = error;
                         }
                     }
-                    let events = if let Some(decks)=&decks {decks.events.try_iter().take(64).collect::<Vec<_>>()} else {hosted.as_ref().map(|h|h.events.try_iter().take(64).collect()).unwrap_or_default()};
+                    let mut events=hosted.as_ref().map(|h|h.events().try_iter().take(64).collect::<Vec<_>>()).unwrap_or_default();
+                    if let Some(decks)=&decks {events.extend(decks.events.try_iter().take(64));}
                     for event in events {
                         use rustel_ui_adapter::Output;
                         let mut state = state.lock().unwrap();
                         match event {
                             Output::Snapshot(mut s) => {
+                                #[cfg(not(target_os = "android"))]
+                                if s.session.starts_with("embedded-score-") && embedded_source.as_deref() != Some(s.source.as_str()) {
+                                    embedded_source = Some(s.source.clone());
+                                }
                                 #[cfg(target_os="android")]
                                 if s.session.starts_with("dj-clock-") || s.session.starts_with("android-score-") {
                                     let playing = s.transport.as_ref().is_some_and(|t|!t.paused);
@@ -246,7 +279,7 @@ impl Bridge {
                                     if !preparing_audio { crate::android::set_playback_active(playing); }
                                     if s.file_error.is_none() {s.file_error=crate::android::audio_error();}
                                 }
-                                if let Some(mut apply)=direct_apply.take() {
+                                if hosted.is_some() && !s.session.starts_with("dj-") && let Some(mut apply)=direct_apply.take() {
                                     apply.session=s.session.clone();apply.generation=s.generation;apply.studio_direct=false;
                                     if let Some(runtime)=&hosted {
                                         if let Err(error)=runtime.send(apply.clone()) {
@@ -257,22 +290,18 @@ impl Bridge {
                                 let id = s.session.clone();
                                 state.receive_snapshot(*s);
                                 if state.sessions.contains_key(&id) {
-                                    #[cfg(not(target_os = "android"))]
-                                    state.capabilities.insert(id, Default::default());
-                                    #[cfg(target_os = "android")]
-                                    {
-                                        let capabilities = if id.starts_with("android-score-") {
-                                            rustel_ui_adapter::Capabilities { backend: "android-native".into(), pause: true, seek: true, stereo: true, restart: false, ..Default::default() }
-                                        } else { Default::default() };
-                                        state.capabilities.insert(id, capabilities);
-                                    }
+                                    let capabilities = if id.starts_with("android-score-") || id.starts_with("embedded-score-") {
+                                        rustel_ui_adapter::Capabilities { backend: if cfg!(target_os="android") {"android-native"} else {"embedded-native"}.into(), pause: true, seek: true, stereo: true, restart: false, ..Default::default() }
+                                    } else { Default::default() };
+                                    state.capabilities.insert(id, capabilities);
                                 }
                                 state.status = if let Some(error) = state.sessions.values().find_map(|s| s.value.file_error.clone()) {
                                     error
                                 } else {
-                                    if state.sessions.values().any(|s| {
-                                        s.value.transport.as_ref().is_some_and(|t| t.paused)
-                                    }) {
+                                    let paused=state.sessions.values().find(|s|s.value.session.starts_with("dj-clock-"))
+                                        .map(|s|s.value.transport.as_ref().is_some_and(|t|t.paused))
+                                        .unwrap_or_else(||state.sessions.values().any(|s|s.value.transport.as_ref().is_some_and(|t|t.paused)));
+                                    if paused {
                                         "Hosted upstream Rustel · stopped"
                                     } else {
                                         "Hosted upstream Rustel · live"
@@ -293,7 +322,7 @@ impl Bridge {
                             }
                             Output::Status(message) => {
                                 #[cfg(target_os="android")]
-                                if message.starts_with("Android runtime:") || message.starts_with("Android scheduling:") || message.starts_with("DJ output failed:") || message.starts_with("Rustel stopped") {
+                                if message.starts_with("Native runtime:") || message.starts_with("Native scheduling:") || message.starts_with("DJ output failed:") || message.starts_with("Rustel stopped") {
                                     preparing_audio = false;
                                     crate::android::set_playback_active(false);
                                 }
@@ -324,7 +353,13 @@ impl Bridge {
             serial: 0,
             worker: Some(worker),
             restart: Some(restart),
+            hub_link: None,
         })
+    }
+    pub fn publish_to(&mut self, address: String) -> std::io::Result<()> {
+        if !self.is_hosted() { return Err(std::io::Error::other("Only an owned runtime can publish to a hub")); }
+        self.hub_link = Some(crate::hub_link::Link::connect(address, self.shared.clone(), self.commands.clone())?);
+        Ok(())
     }
     pub fn music_mcp(&self) -> nightshade_viewer_core::McpExtension {
         crate::music_mcp::extension(self.shared.clone(), self.commands.clone(), self.is_hosted())
@@ -341,6 +376,7 @@ impl Bridge {
         }
     }
     pub fn shutdown(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.hub_link.take();
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
@@ -434,6 +470,39 @@ pub fn command() -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_os="android"))]
+    #[test]
+    #[ignore = "opens native DJ audio output"]
+    fn embedded_session_survives_dj_stop_and_returns_to_studio() {
+        let directory=std::env::temp_dir().join(format!("rustel-persistent-dj-{}",std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let score=directory.join("original.strudel");let original="note('e4').s('sine').gain(.001)";
+        std::fs::write(&score,original).unwrap();
+        let mut bridge=Bridge::hosted_with_mode(rustel_ui_adapter::Config{executable:Default::default(),score:score.clone(),silent:true,demo_dir:None},HostMode::Embedded).unwrap();
+        let wait=|predicate:&dyn Fn()->bool|{let end=std::time::Instant::now()+Duration::from_secs(20);while !predicate(){assert!(std::time::Instant::now()<end,"persistent session condition timed out");std::thread::sleep(Duration::from_millis(20));}};
+        wait(&||bridge.shared.lock().unwrap().sessions.len()==1);
+        let initial=bridge.shared.lock().unwrap().sessions.values().next().unwrap().value.clone();
+        let mut start=command();start.deck_plan=Some(serde_json::json!({"songs":[
+            {"track":0,"title":"Distinct A","source":"note('c2*4').s('sine').gain(.001)","start":0.,"bars":16},
+            {"track":1,"title":"Distinct B","source":"note('g5*4').s('triangle').gain(.001)","start":0.25,"bars":16}
+        ],"total":16.25}));
+        let reply=bridge.send_with_reply(&initial,start).unwrap();
+        assert!(reply.recv_timeout(Duration::from_secs(20)).unwrap().accepted);
+        wait(&||{let state=bridge.shared.lock().unwrap();state.sessions.keys().any(|id|id.ends_with("-A"))&&state.sessions.keys().any(|id|id.ends_with("-B"))});
+        std::thread::sleep(Duration::from_secs(4));
+        {let state=bridge.shared.lock().unwrap();let embedded=&state.sessions[&initial.session];assert!(embedded.at.elapsed()<Duration::from_secs(1));assert!(embedded.value.transport.as_ref().unwrap().paused);assert!(state.status.contains("live"));
+            for (suffix,pitch) in [("-A",36.),("-B",79.)] {let deck=state.sessions.values().find(|s|s.value.session.ends_with(suffix)).unwrap();assert!(!deck.value.events.is_empty());assert!(deck.value.events.iter().filter_map(|e|e.pitch).all(|p|(p-pitch).abs()<0.01),"deck {suffix} contains sibling events");}}
+        let clock=bridge.shared.lock().unwrap().sessions.values().find(|s|s.value.session.starts_with("dj-clock-")).unwrap().value.clone();
+        let mut stop=command();stop.transport=Some(music_link::TransportCommand::Stop);
+        assert!(bridge.send_with_reply(&clock,stop).unwrap().recv_timeout(Duration::from_secs(5)).unwrap().accepted);
+        let embedded=bridge.shared.lock().unwrap().sessions[&initial.session].value.clone();
+        let mut apply=command();apply.studio_direct=true;apply.source_update=Some("note('d4').s('sine').gain(.001)".into());
+        assert!(bridge.send_with_reply(&embedded,apply).unwrap().recv_timeout(Duration::from_secs(10)).unwrap().accepted);
+        wait(&||{let state=bridge.shared.lock().unwrap();state.sessions.get(&initial.session).is_some_and(|s|s.value.source.contains("d4"))&&!state.sessions.keys().any(|id|id.starts_with("dj-"))});
+        assert_eq!(std::fs::read_to_string(&score).unwrap(),original);
+        if let Some(worker)=bridge.shutdown(){worker.join().unwrap();}
+        std::fs::remove_file(score).unwrap();std::fs::remove_dir(directory).unwrap();
+    }
     #[test]
     fn studio_commands_receive_only_their_correlated_acknowledgement() {
         let shared = Arc::new(Mutex::new(State::default()));
@@ -447,6 +516,7 @@ mod tests {
             serial: 0,
             worker: None,
             restart: None,
+            hub_link: None,
         };
         let mut c = command();
         c.transport = Some(music_link::TransportCommand::Stop);

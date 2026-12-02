@@ -2,6 +2,16 @@
 
 A music-first GPUI application with shared native and WebGPU Nightshade 3D and a self-contained browser WASM audio host. The renderer integration lives in [gpui-nightshade](https://github.com/davehorner/gpui-nightshade), pinned here as a submodule. No sibling bespoke_rustel checkout is required to build.
 
+## License
+
+GPUI Rustel's original application and integration code is licensed under the
+[GNU Affero General Public License, version 3 or later](LICENSE)
+(`AGPL-3.0-or-later`), matching Rustel. This includes the desktop, Android and
+browser hosts, Studio adapter, music-link integration and project build scripts.
+Existing third-party code, assets and vendored components retain their own
+licenses and copyright notices; this project license does not replace them.
+In particular, gpui-nightshade remains under its upstream MIT/Apache licenses.
+
 ## Browser
 
 ```powershell
@@ -62,7 +72,44 @@ python upstream-adapter/build_runtime.py
 cargo run --release --locked -- --rustel=FULL/PATH/TO/rustel.exe --score=FULL/PATH/TO/demos/Counterpoint.strudel
 ```
 
-Hub mode receives the compatible music-link protocol used by [bespoke_rustel](https://github.com/davehorner/bespoke_rustel). Owned mode starts the upstream CLI, reads NDJSON and sends acknowledged controls, with child cleanup at app shutdown. Use `--silent` for validation without a device. Windows native presentation defaults to readback. This adds a CPU image copy but avoids shared-fence device loss when switching between Studio and the stage. Use --presentation=auto or --presentation=vulkan-shared only to opt into shared-texture testing. The score is never rewritten by the viewer. See [the adapter notes](upstream-adapter/README.md).
+Hub mode receives the compatible music-link protocol used by [bespoke_rustel](https://github.com/davehorner/bespoke_rustel). Executable hosting starts the upstream CLI, reads NDJSON and sends acknowledged controls, with child cleanup at app shutdown. Embedded hosting links the same native Session/CPAL host used on Android directly into GPUI, with no Rustel executable. Use `--silent` for validation without an audio device in either hosting mode. Windows native presentation defaults to readback. This adds a CPU image copy but avoids shared-fence device loss when switching between Studio and the stage. Use --presentation=auto or --presentation=vulkan-shared only to opt into shared-texture testing. See [the adapter notes](upstream-adapter/README.md).
+
+Desktop hosting and music-link can be selected independently:
+
+```powershell
+# Native library host; starts stopped until Play or a remote Play command.
+cargo run --release --locked -- --embedded --score=demos/Counterpoint.strudel
+
+# The desktop itself is the hub: TCP 9612, WebSocket 9613, Bespoke HTTP 9614.
+cargo run --release --locked -- --embedded --score=demos/Counterpoint.strudel --serve-hub
+
+# An alternate base port uses that port and the following two ports.
+cargo run --release --locked -- --embedded --score=demos/Counterpoint.strudel --serve-hub=127.0.0.1:19612
+
+# Publish that host to an existing music-hub, accepting remote controls too.
+cargo run --release --locked -- --embedded --score=demos/Counterpoint.strudel --publish-hub=127.0.0.1:9612
+
+# Keep executable hosting, with the same optional hub publication.
+cargo run --release --locked -- --rustel=FULL/PATH/TO/rustel.exe --score=demos/Counterpoint.strudel --publish-hub=127.0.0.1:9612
+
+# A separate viewer/controller subscribes to the hub without owning audio.
+cargo run --release --locked -- --hub=127.0.0.1:9612 --agent-port=9621
+```
+
+`--embedded` and `--rustel` are mutually exclusive. `--hub` selects the remote
+client; `--publish-hub` exports a locally owned runtime to an existing hub.
+`--serve-hub` makes this desktop process the hub, with native TCP, browser
+WebSocket and Bespoke HTTP endpoints. Its listeners shut down with the app;
+it starts no external hub process. Omit hub options for standalone owned playback.
+Publication reconnects independently of local playback, publishes
+snapshots/capabilities and scope/spectrum frames, and routes commands through
+session/generation validation with correlated acknowledgements. It does not
+enable PCM lane streaming into Bespoke. Network I/O runs outside the synthesis
+and real-time audio callbacks. Score replacement and native DJ plans remain
+host-only Studio/MCP operations; their resulting state is published to viewers.
+Desktop embedded Studio evaluation keeps edits
+in the running session without rewriting the opened score; runtime restart
+retains that session source. Android retains its private session-file persistence.
 
 ## Desktop scene MCP
 

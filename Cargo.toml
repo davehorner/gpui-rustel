@@ -3,7 +3,7 @@ name = "gpui-rustel"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-license = "MIT OR Apache-2.0"
+license = "AGPL-3.0-or-later"
 
 [lib]
 name = "gpui_rustel_app"
@@ -16,6 +16,7 @@ music-link = { path = "vendor/music-link" }
 hearsay = { git = "https://github.com/matthewjberger/hearsay", rev = "033cf8ba3ef87614f45ac397d5cb940898433a5d" }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
+log = "0.4"
 rustel-ui-adapter = { path = "upstream-adapter" }
 
 
@@ -41,7 +42,6 @@ oxc_semantic = "0.144.0"
 gpui-kit = { path = "vendor/gpui-nightshade/upstream/gpui-component/crates/kit" }
 
 [target.'cfg(target_os = "android")'.dependencies]
-log = "0.4"
 gpui-kit = { path = "vendor/gpui-nightshade/upstream/gpui-component/crates/kit", default-features = false, features = ["component", "assets"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -62,7 +62,6 @@ js-sys = "0.3"
 web-sys = { version = "0.3", features = ["WebSocket", "BinaryType", "MessageEvent", "CloseEvent", "Event", "Window", "Location", "CustomEvent", "CustomEventInit", "EventTarget", "Storage"] }
 console_error_panic_hook = "0.1"
 console_log = "1"
-log = "0.4"
 
 [workspace]
 exclude = [".build-sources/rustel-browser-engine", ".build-sources/rustel-browser-engine/crates/*", "upstream-adapter", "wasm-audio", "vendor/gpui-nightshade", "vendor/music-link"]

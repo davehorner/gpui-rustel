@@ -2,7 +2,7 @@ const version=encodeURIComponent(new URL(import.meta.url).searchParams.get('v')|
 const {default:init,BrowserEngine,JavaScriptEngine}=await import(`./audio/rustel_browser_audio.js?v=${version}`);
 const {SampleLibrary}=await import(`./sample-library.js?v=${version}`);
 await init({module_or_path:new URL(`./audio/rustel_browser_audio_bg.wasm?v=${version}`,import.meta.url)});
-let engine=null,generation=0,pipe=null,loadSerial=0,assets=null,decodeSerial=0;
+let engine=null,generation=0,pipe=null,loadSerial=0,assets=null,decodeSerial=0,updating=false;
 const decodes=new Map();
 const decode=(bytes,sampleRate)=>new Promise((resolve,reject)=>{const request=++decodeSerial;const timer=setTimeout(()=>{decodes.delete(request);reject(Error("Sample decode timed out"));},35000);decodes.set(request,{resolve,reject,timer});self.postMessage({kind:'decode',request,bytes,sampleRate},[bytes]);});
 const library=new SampleLibrary(decode,message=>self.postMessage({kind:'progress',message}));await library.init();
@@ -30,6 +30,33 @@ self.onmessage=async({data})=>{
   try{
     if(data.kind==='decoded'){const pending=decodes.get(data.request);if(pending){decodes.delete(data.request);clearTimeout(pending.timer);if(data.error)pending.reject(Error(data.error));else pending.resolve({pcm:data.pcm,sampleRate:data.sampleRate,channels:data.channels});}return;}
     if(data.kind==='studio-control'&&data.generation===generation&&engine){if(data.control.type==='slider')engine.set_slider(data.control.id,data.control.value);else if(data.control.type==='orbit-gain')engine.set_orbit_gain(data.control.orbit,data.control.gain);return;}
+    if(data.kind==='cancel-source-update'){loadSerial++;return;}
+    if(data.kind==='source-update'){
+      if(updating){self.postMessage({kind:'source-result',request:data.request,generation:data.generation,error:'A line update is already pending'});return;}
+      const candidate=engine,serial=loadSerial;
+      let active=jobs.get(candidate);if(candidate&&!active){active=new Map();jobs.set(candidate,active);}
+      const update=(async()=>{
+        if(!candidate||data.generation!==generation)throw Error('Audio is busy or the line update is stale');
+        if(JSON.parse(candidate.metadata_json()).source!==data.baseSource)throw Error('Playing source changed; run the line again');
+        updating=true;
+        try{
+          const metadata=JSON.parse(candidate.prepare_update(data.source));
+          const seen=new Set();
+          const cycle=Number(data.cycle)||0;
+          for(let begin=Math.max(0,Math.floor(cycle));begin<cycle+8;begin+=4){
+            if(engine!==candidate||generation!==data.generation||serial!==loadSerial)throw Error('Line update cancelled');
+            if(assets)await ensure(candidate,assets,JSON.parse(candidate.probe_update_json(begin,begin+4)),data.sampleRate,seen);
+          }
+          if(engine!==candidate||generation!==data.generation||serial!==loadSerial)throw Error('Line update cancelled');
+          const result=JSON.parse(candidate.commit_update());
+          result.metadata.sample_banks=metadata.sample_banks||[...(assets?.registrations?.get(candidate)?.keys()||[])];
+          self.postMessage({kind:'source-result',request:data.request,generation,...result});logs(candidate,generation);
+        }finally{candidate.cancel_update();updating=false;}
+      })();
+      if(active)active.set('source-update',update);
+      try{await update;}catch(error){self.postMessage({kind:'source-result',request:data.request,generation:data.generation,error:String(error)});}
+      finally{active?.delete('source-update');}return;
+    }
     if(data.kind==='tempo'){
       try{
         if(data.generation!==generation||!engine)throw Error('Stale browser tempo request');

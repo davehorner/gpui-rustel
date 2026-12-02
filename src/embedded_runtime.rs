@@ -18,6 +18,12 @@ enum Request {
     Control(Command),
     Restart,
 }
+fn audio_allowed() -> bool {
+    #[cfg(target_os = "android")]
+    { crate::android::audio_allowed() }
+    #[cfg(not(target_os = "android"))]
+    { true }
+}
 struct Shared {
     closed: AtomicBool,
     paused: AtomicBool,
@@ -39,10 +45,10 @@ impl Hosted {
             }
             let source = source.to_owned();
             let root = validation_root.clone();
-            std::thread::Builder::new().name("android-score-check".into()).stack_size(16*1024*1024).spawn(move || {
+            std::thread::Builder::new().name("embedded-score-check".into()).stack_size(16*1024*1024).spawn(move || {
                 let mut session=new_session(48000,root.as_deref())?;
                 match session.evaluate(&source) {
-                    Ok(_) => Ok(serde_json::json!({"valid":true,"diagnostics":[],"message":"Score validated in the native Android runtime","generation":session.generation(),"lanes":session.active_ui_lanes()})),
+                    Ok(_) => Ok(serde_json::json!({"valid":true,"diagnostics":[],"message":"Score validated in the embedded runtime","generation":session.generation(),"lanes":session.active_ui_lanes()})),
                     Err(error) => Ok(serde_json::json!({"valid":false,"diagnostics":[],"message":error.to_string().chars().take(16384).collect::<String>()})),
                 }
             }).map_err(|e|e.to_string())?.join().map_err(|_|"Score validation worker panicked".to_owned())?
@@ -56,11 +62,11 @@ impl Hosted {
         let (out, events) = mpsc::channel();
         let state = shared.clone();
         let thread = std::thread::Builder::new()
-            .name("android-rustel-audio".into())
+            .name("embedded-rustel-audio".into())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
                 if let Err(error) = run(config, rx, out.clone(), state) {
-                    let _ = out.send(Output::Status(format!("Android runtime: {error}")));
+                    let _ = out.send(Output::Status(format!("Native runtime: {error}")));
                 }
             })?;
         Ok(Self {
@@ -130,7 +136,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         .build_output_stream(
             config,
             move |output: &mut [T], _| {
-                if shared.paused.load(Ordering::Acquire) || !crate::android::audio_allowed() {
+                if shared.paused.load(Ordering::Acquire) || !audio_allowed() {
                     output.fill(T::from_sample(0.));
                     return;
                 }
@@ -155,7 +161,7 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
                     log::warn!("Audio buffer underrun/overrun; continuing playback");
                     return;
                 }
-                let message = format!("Android audio output: {error}. Restart audio to reconnect.");
+                let message = format!("Native audio output: {error}. Restart audio to reconnect.");
                 log::error!("{message}");
                 *failure.fault.lock().unwrap() = Some(message);
                 failure.paused.store(true, Ordering::Release);
@@ -165,40 +171,72 @@ fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
         .map_err(|e| e.to_string())
 }
 
+enum Driver {
+    Hardware(cpal::Stream),
+    Silent { stop: Arc<AtomicBool>, worker: Option<std::thread::JoinHandle<()>> },
+}
+impl Driver {
+    fn silent(mut renderer: rustel_audio::device::HostedLiveRenderer, shared: Arc<Shared>, rate: u32) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let closed = stop.clone();
+        let worker = std::thread::Builder::new().name("rustel-silent-output".into()).spawn(move || {
+            let mut output = [0.; 512];
+            let interval = Duration::from_secs_f64(256. / rate as f64);
+            while !closed.load(Ordering::Acquire) {
+                if !shared.paused.load(Ordering::Acquire) && audio_allowed() { renderer.render(&mut output); }
+                std::thread::sleep(interval);
+            }
+        }).map_err(|e| e.to_string())?;
+        Ok(Self::Silent { stop, worker: Some(worker) })
+    }
+    fn play(&self) -> Result<(), String> {
+        match self { Self::Hardware(stream) => stream.play().map_err(|e| e.to_string()), Self::Silent { .. } => Ok(()) }
+    }
+}
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if let Self::Silent { stop, worker } = self {
+            stop.store(true, Ordering::Release);
+            if let Some(worker) = worker.take() { let _ = worker.join(); }
+        }
+    }
+}
+
 fn run(
     config: Config,
     rx: mpsc::Receiver<Request>,
     out: mpsc::Sender<Output>,
     shared: Arc<Shared>,
 ) -> Result<(), String> {
+    #[cfg(target_os = "android")]
     let initialization = crate::android::initialization();
-    let hardware = cpal::default_host()
-        .default_output_device()
-        .ok_or("No Android audio output")?;
-    let supported = hardware
-        .default_output_config()
-        .map_err(|e| e.to_string())?;
-    let rate = supported.sample_rate();
-    let format = supported.sample_format();
-    let stream_config = supported.into();
+    let hardware = if config.silent { None } else { Some(cpal::default_host()
+        .default_output_device().ok_or("No native audio output")?) };
+    let supported = hardware.as_ref().map(|hardware| hardware.default_output_config()).transpose().map_err(|e| e.to_string())?;
+    let rate = supported.as_ref().map_or(48_000, |config| config.sample_rate());
     let (device, renderer) =
         LiveScalarDevice::hosted_renderer(rate, 0, &[], LiveOutputOptions::default())
             .map_err(|e| e.to_string())?;
     device.set_analysis_enabled(true);
-    log::info!("Android score output memory: {:?}", device.memory());
+    log::info!("Native score output memory: {:?}", device.memory());
+    #[cfg(target_os = "android")]
     crate::android::report_audio_memory("score output prepared", &device);
-    let stream = match format {
+    let stream = if let (Some(hardware), Some(supported)) = (hardware.as_ref(), supported) {
+        let format = supported.sample_format();
+        let stream_config = supported.into();
+        Driver::Hardware(match format {
         cpal::SampleFormat::F32 => {
-            output::<f32>(&hardware, stream_config, renderer, shared.clone())
+            output::<f32>(hardware, stream_config, renderer, shared.clone())
         }
         cpal::SampleFormat::I16 => {
-            output::<i16>(&hardware, stream_config, renderer, shared.clone())
+            output::<i16>(hardware, stream_config, renderer, shared.clone())
         }
         cpal::SampleFormat::U16 => {
-            output::<u16>(&hardware, stream_config, renderer, shared.clone())
+            output::<u16>(hardware, stream_config, renderer, shared.clone())
         }
-        _ => return Err("Unsupported Android output sample format".into()),
-    }?;
+        _ => return Err("Unsupported Native output sample format".into()),
+        }?)
+    } else { Driver::silent(renderer, shared.clone(), rate)? };
     let mut session = new_session(rate, config.demo_dir.as_deref())?;
     let mut source = std::fs::read_to_string(&config.score).map_err(|e| e.to_string())?;
     session.evaluate(&source).map_err(|e| e.to_string())?;
@@ -207,7 +245,7 @@ fn run(
         LiveFileProducer::unwatched(Duration::from_millis(20)).map_err(|e| e.to_string())?;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let mut adapter = Adapter::new(
-        format!("android-score-{}", NEXT.fetch_add(1, Ordering::Relaxed)),
+        format!("{}-score-{}-{}", if cfg!(target_os = "android") { "android" } else { "embedded" }, std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)),
         source.clone(),
         0,
     );
@@ -217,6 +255,7 @@ fn run(
     let mut sequence = 0;
     let mut last_end = 0;
     let mut start_after_prefill = false;
+    #[cfg(target_os = "android")]
     drop(initialization);
     let mut clock_progress = Instant::now();
     let mut last_clock = device.clock_seconds();
@@ -232,11 +271,11 @@ fn run(
     )?;
     while !shared.closed.load(Ordering::Acquire) {
         let now = device.clock_seconds();
-        if now != last_clock || shared.paused.load(Ordering::Acquire) || !crate::android::audio_allowed() {
+        if now != last_clock || shared.paused.load(Ordering::Acquire) || !audio_allowed() {
             last_clock = now;
             clock_progress = Instant::now();
         } else if clock_progress.elapsed() > Duration::from_secs(3) {
-            let message = "Android audio callbacks stopped for 3 seconds. Restart audio to reconnect.".to_owned();
+            let message = "Native audio callbacks stopped for 3 seconds. Restart audio to reconnect.".to_owned();
             log::error!("{message}");
             *shared.fault.lock().unwrap() = Some(message);
             shared.paused.store(true, Ordering::Release);
@@ -273,6 +312,7 @@ fn run(
                                 .map_err(|e| e.to_string())?;
                             source = text;
                             adapter.snapshot.demo.clear();
+                            #[cfg(target_os = "android")]
                             if let Err(error) = std::fs::write(&config.score, &source) {
                                 let _ = out.send(Output::Status(format!(
                                     "Score applied; saving failed: {error}"
@@ -369,7 +409,7 @@ fn run(
                     accepted: result.is_ok(),
                     message: result
                         .err()
-                        .unwrap_or_else(|| "Applied in native Android runtime".into()),
+                        .unwrap_or_else(|| "Applied in embedded runtime".into()),
                 }));
             } else if let Err(error) = result {
                 let _ = out.send(Output::Status(error));
@@ -404,7 +444,7 @@ fn run(
                 Err(error) => {
                     start_after_prefill = false;
                     shared.paused.store(true, Ordering::Release);
-                    let message = format!("Android scheduling: {error}");
+                    let message = format!("Native scheduling: {error}");
                     adapter.snapshot.file_error = Some(message.clone());
                     let _ = out.send(Output::Status(message));
                 }
@@ -485,6 +525,12 @@ fn publish(
     adapter.ingest(&serde_json::json!({"ui_events":batch}).to_string())?;
     adapter.snapshot.session_file = config.score.to_string_lossy().into_owned();
     adapter.snapshot.output_peak = Some(device.take_levels().peak);
+    for lane in &mut adapter.snapshot.lanes {
+        if let Ok(id) = lane.id.trim_start_matches('#').parse::<u32>() {
+            lane.transpose = i32::from(session.lane_controls().transpose_of(id));
+        }
+    }
+    adapter.snapshot.solo_lane = session.lane_controls().solo().map(|id|format!("#{id}"));
     adapter.snapshot.transport = Some(TransportState {
         paused: shared.paused.load(Ordering::Acquire),
         view_cycle: Some(cycle),
@@ -504,4 +550,52 @@ fn publish(
     }
     let _ = out.send(Output::Snapshot(Box::new(adapter.snapshot.clone())));
     Ok(())
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn embedded_host_runs_and_acknowledges_without_an_executable_or_audio_device() {
+        let directory = std::env::temp_dir().join(format!("rustel-embedded-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let score = directory.join("embedded-test.strudel");
+        std::fs::write(&score, "setcps(0.5)\n$: note(\"c4\").s(\"sine\").gain(0.1)\n").unwrap();
+        let host = Hosted::spawn(Config { executable: directory.join("does-not-exist.exe"), score,
+            silent: true, demo_dir: None }).unwrap();
+        let wait = |predicate: &dyn Fn(&Output) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let event = host.events.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap();
+                if predicate(&event) { break event; }
+            }
+        };
+        let Output::Snapshot(initial) = wait(&|event| matches!(event, Output::Snapshot(_))) else { unreachable!() };
+        assert!(initial.session.starts_with("embedded-score-"));
+        let mut play = crate::bridge::command();
+        play.session = initial.session.clone(); play.generation = initial.generation;
+        play.request = "embedded-play".into(); play.transport = Some(TransportCommand::Play);
+        host.send(play).unwrap();
+        let Output::Response(reply) = wait(&|event| matches!(event, Output::Response(r) if r.request == "embedded-play")) else { unreachable!() };
+        assert!(reply.accepted, "{}", reply.message);
+        let Output::Snapshot(playing) = wait(&|event| matches!(event, Output::Snapshot(s) if s.cycle > 0.05 && s.transport.as_ref().is_some_and(|t| !t.paused))) else { unreachable!() };
+        let mut pause = crate::bridge::command();
+        pause.session = playing.session.clone(); pause.generation = playing.generation;
+        pause.request = "embedded-pause".into(); pause.transport = Some(TransportCommand::Pause);
+        host.send(pause).unwrap();
+        let Output::Snapshot(paused) = wait(&|event| matches!(event, Output::Snapshot(s) if s.transport.as_ref().is_some_and(|t| t.paused))) else { unreachable!() };
+        let replacement = "setcps(0.5)\n$: note(\"d4\").s(\"sine\").gain(0.1)\n";
+        let mut edit = crate::bridge::command(); edit.session = paused.session.clone(); edit.generation = paused.generation;
+        edit.request = "embedded-edit".into(); edit.source_update = Some(replacement.into());
+        host.send(edit).unwrap();
+        let Output::Snapshot(edited) = wait(&|event| matches!(event, Output::Snapshot(s) if s.source == replacement)) else { unreachable!() };
+        assert!(std::fs::read_to_string(directory.join("embedded-test.strudel")).unwrap().contains("c4"), "Applying a draft rewrote the original score");
+        host.restart().unwrap();
+        wait(&|event| matches!(event, Output::Snapshot(s) if s.generation > edited.generation && s.source == replacement));
+        let start = Instant::now();
+        drop(host);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        std::fs::remove_file(directory.join("embedded-test.strudel")).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+    }
 }

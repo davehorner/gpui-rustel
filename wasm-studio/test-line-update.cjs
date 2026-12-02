@@ -1,0 +1,28 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs');const path=require('node:path');
+const out=path.resolve(__dirname,'../target/rustel-browser-studio-test');
+const version=fs.readFileSync(path.join(out,'version.txt'),'utf8').trim();
+const {Studio,memory_bytes}=require(path.join(out,version,'rustel_browser_studio.js'));
+// A line edit merges into the playing document, excluding sibling draft edits.
+const applied='// café\nconst bass=note("c2").s("sine");\n$: bass\n$: note("e4").s("sine")';
+const draft=applied.replace('c2','d2').replace('e4','g4');
+const lineStudio=new Studio(draft);lineStudio.frame(80,24);
+const caret=Buffer.byteLength(draft.slice(0,draft.indexOf('d2')));
+lineStudio.goto_source_range(caret,caret);
+assert.equal(JSON.parse(lineStudio.line_update(applied)).source,applied.replace('c2','d2'));
+assert.equal(lineStudio.source(),draft);
+lineStudio.sync_source(applied.replace('c2','d2'),2n,false);assert.equal(lineStudio.source(),draft);
+lineStudio.free();
+const nested='const arrangement=(()=>{\n const bass=note("c2");\n const lead=note("e4");\n return stack(bass,lead);\n})();\n$: arrangement.s("sine")';
+const nestedDraft=nested.replace('c2','d2').replace('e4','g4');
+const nestedStudio=new Studio(nestedDraft);nestedStudio.frame(80,24);
+const nestedCaret=nestedDraft.indexOf('d2');nestedStudio.goto_source_range(nestedCaret,nestedCaret);
+assert.equal(JSON.parse(nestedStudio.line_update(nested)).source,nested.replace('c2','d2'));nestedStudio.free();
+const duplicate='$: note("c3")\n$: note("e3")';
+const duplicateDraft=duplicate.replace('c3','d3').replace('e3','g3');
+const duplicateStudio=new Studio(duplicateDraft);duplicateStudio.frame(80,24);
+duplicateStudio.goto_source_range(duplicateDraft.indexOf('g3'),duplicateDraft.indexOf('g3'));
+assert.equal(JSON.parse(duplicateStudio.line_update(duplicate)).source,duplicate.replace('e3','g3'));duplicateStudio.free();
+const setup=new Studio('setcps(.7)\n$: note("c3")');setup.frame(80,24);setup.goto_source_range(2,2);
+assert.throws(()=>setup.line_update('setcps(.5)\n$: note("c3")'));setup.free();
+console.log('PASS: Run line updates only the selected definition, including nested definitions and UTF-8 offsets; sibling drafts survive');

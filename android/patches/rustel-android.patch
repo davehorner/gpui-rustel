@@ -157,22 +157,6 @@ diff --git a/crates/audio/src/scalar/render.rs b/crates/audio/src/scalar/render.
                  let mut source_stop_secs = duration_secs + e.controls.envelope.release_secs;
                  if let Some(natural_stop_secs) = natural_stop_secs {
                      source_stop_secs = source_stop_secs.min(natural_stop_secs);
-diff --git a/crates/runtime/src/live.rs b/crates/runtime/src/live.rs
---- a/crates/runtime/src/live.rs
-+++ b/crates/runtime/src/live.rs
-@@ -572,6 +572,12 @@
-     /// the outgoing score keeps sounding until the replacement can render.
-     pub fn cut_takeover_deferred_for_loading(&self) -> bool {
-         self.cut_takeover_deferred_for_loading
-+    }
-+
-+    /// A stopped native device can start after its initial/replacement batch publishes.
-+    #[cfg(target_os = "android")]
-+    pub fn prefill_ready(&self) -> bool {
-+        !self.generation_needs_prefill && self.pending_generation.is_none() && self.rollback_pending.is_none()
-     }
- 
-     pub fn pending(&self) -> usize {
 diff --git a/crates/studio/src/scenes.rs b/crates/studio/src/scenes.rs
 --- a/crates/studio/src/scenes.rs
 +++ b/crates/studio/src/scenes.rs
